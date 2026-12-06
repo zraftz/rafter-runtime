@@ -149,6 +149,7 @@ fn decode_u64(bytes: &[u8]) -> io::Result<u64> {
         .map_err(|_| invalid("expected an eight-byte integer"))
 }
 
+#[derive(Clone, Copy)]
 enum Checkpoint {
     Resume,
     Rebuild,
