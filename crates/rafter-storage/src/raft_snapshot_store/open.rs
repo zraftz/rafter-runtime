@@ -10,7 +10,7 @@ use super::{
     OpenedFileRaftSnapshotStore, PendingSnapshotTransferRecovery, StagedTransfer,
 };
 use crate::{
-    durable_fs::{sync_parent_directory, ParentDirectorySyncBatch},
+    durable_fs::{sync_directory, sync_parent_directory, ParentDirectorySyncBatch},
     file_store_health::FileStoreHealth,
 };
 
@@ -40,7 +40,8 @@ impl FileRaftSnapshotStore {
     /// The current snapshot's envelope is verified in one streaming pass —
     /// header parse, payload and envelope checksums — without materializing
     /// the payload; only the descriptor and the payload's file offset stay
-    /// resident.
+    /// resident. The manifest-selected files and directory are synchronized
+    /// before the store adopts the recovered snapshot or transfer progress.
     ///
     /// # Errors
     ///
@@ -60,60 +61,68 @@ impl FileRaftSnapshotStore {
     pub fn open_with_report(
         directory: impl AsRef<Path>,
     ) -> Result<OpenedFileRaftSnapshotStore, OpenRaftSnapshotStoreError> {
-        Self::open_with_creation_sync(directory.as_ref(), CreationSync::Immediate)
+        Self::open_with_parent_sync(directory.as_ref(), ParentSync::Immediate)
     }
 
     pub(crate) fn open_with_parent_sync_batch(
         directory: impl AsRef<Path>,
         batch: &mut ParentDirectorySyncBatch,
     ) -> Result<Self, OpenRaftSnapshotStoreError> {
-        Self::open_with_creation_sync(directory.as_ref(), CreationSync::Batched(batch))
+        Self::open_with_parent_sync(directory.as_ref(), ParentSync::Batched(batch))
             .map(OpenedFileRaftSnapshotStore::into_store)
     }
 
-    fn open_with_creation_sync(
+    fn open_with_parent_sync(
         directory: &Path,
-        creation_sync: CreationSync<'_>,
+        parent_sync: ParentSync<'_>,
     ) -> Result<OpenedFileRaftSnapshotStore, OpenRaftSnapshotStoreError> {
         let directory = directory.to_path_buf();
-        let created_directory = ensure_directory(&directory, creation_sync)?;
+        let created_directory = ensure_directory(&directory)?;
 
-        let manifest_path = manifest_path(&directory);
-        let Some(manifest) = read_manifest(&manifest_path)? else {
-            let (pending, pending_transfer_recovery) = read_staged_transfer(&directory)?;
-            return Ok(OpenedFileRaftSnapshotStore::new(
-                Self {
-                    directory,
-                    current: None,
-                    pending,
-                    next_sequence: Some(1),
-                    health: FileStoreHealth::Healthy,
-                    ownership: None,
-                },
-                FileRaftSnapshotStoreOpenReport {
-                    created_directory,
-                    pending_transfer_recovery,
-                },
-            ));
-        };
-
-        let snapshot_path = snapshot_path(&directory, &manifest.file_name);
-        let verified = verify_snapshot_envelope(&snapshot_path)?;
-        let descriptor = RaftSnapshot::new(
-            verified.header.metadata,
-            verified.header.payload_len,
-            verified.payload_crc32,
-        );
-        let next_sequence = manifest.sequence.checked_add(1);
+        let (current, next_sequence) =
+            if let Some(manifest) = read_manifest(&manifest_path(&directory))? {
+                let snapshot_path = snapshot_path(&directory, &manifest.file_name);
+                let verified = verify_snapshot_envelope(&snapshot_path)?;
+                let descriptor = RaftSnapshot::new(
+                    verified.header.metadata,
+                    verified.header.payload_len,
+                    verified.payload_crc32,
+                );
+                (
+                    Some(CurrentSnapshot {
+                        file_name: manifest.file_name,
+                        descriptor,
+                        payload_offset: verified.header.header_len,
+                    }),
+                    manifest.sequence.checked_add(1),
+                )
+            } else {
+                (None, Some(1))
+            };
         let (pending, pending_transfer_recovery) = read_staged_transfer(&directory)?;
+        // A visible manifest rename may have outlived its writer. Complete
+        // that publication barrier after syncing all files selected above.
+        sync_directory(&directory).map_err(|error| OpenRaftSnapshotStoreError::Io {
+            operation: "sync recovered raft snapshot directory",
+            path: directory.clone(),
+            source: error.into(),
+        })?;
+        match parent_sync {
+            ParentSync::Immediate => {
+                sync_parent_directory(&directory).map_err(|error| {
+                    OpenRaftSnapshotStoreError::Io {
+                        operation: "sync raft snapshot parent directory",
+                        path: directory.clone(),
+                        source: error.into(),
+                    }
+                })?;
+            }
+            ParentSync::Batched(batch) => batch.record_parent_of(&directory),
+        }
         Ok(OpenedFileRaftSnapshotStore::new(
             Self {
                 directory,
-                current: Some(CurrentSnapshot {
-                    file_name: manifest.file_name,
-                    descriptor,
-                    payload_offset: verified.header.header_len,
-                }),
+                current,
                 pending,
                 next_sequence,
                 health: FileStoreHealth::Healthy,
@@ -127,15 +136,12 @@ impl FileRaftSnapshotStore {
     }
 }
 
-enum CreationSync<'a> {
+enum ParentSync<'a> {
     Immediate,
     Batched(&'a mut ParentDirectorySyncBatch),
 }
 
-fn ensure_directory(
-    directory: &Path,
-    creation_sync: CreationSync<'_>,
-) -> Result<bool, OpenRaftSnapshotStoreError> {
+fn ensure_directory(directory: &Path) -> Result<bool, OpenRaftSnapshotStoreError> {
     match fs::metadata(directory) {
         Ok(metadata) if metadata.is_dir() => return Ok(false),
         Ok(_) => {
@@ -159,15 +165,5 @@ fn ensure_directory(
         path: directory.to_path_buf(),
         source: error.into(),
     })?;
-    match creation_sync {
-        CreationSync::Immediate => {
-            sync_parent_directory(directory).map_err(|error| OpenRaftSnapshotStoreError::Io {
-                operation: "sync raft snapshot parent directory",
-                path: directory.to_path_buf(),
-                source: error.into(),
-            })?;
-        }
-        CreationSync::Batched(batch) => batch.record_parent_of(directory),
-    }
     Ok(true)
 }

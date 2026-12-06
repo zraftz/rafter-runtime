@@ -1,7 +1,8 @@
 //! Hard-state crash windows resolve from the authoritative final path.
 
 use crate::{
-    FileRaftHardStateStore, RaftHardState, RaftHardStateStore, RaftHardStateStoreWriteError,
+    FileRaftHardStateStore, OpenRaftHardStateStoreError, RaftHardState, RaftHardStateStore,
+    RaftHardStateStoreWriteError,
 };
 
 use super::{
@@ -77,6 +78,55 @@ fn verify_hard_state_window(point: DurabilityPoint, expected: ReopenedState) {
         reopened.current(),
         expected_state(expected, initial, replacement)
     );
+}
+
+#[test]
+fn reopen_requires_file_and_directory_sync_after_interrupted_publication() {
+    let workspace = TestWorkspace::new("hard-state-reopen-barrier");
+    let path = workspace.path("hard-state");
+    let mut store = FileRaftHardStateStore::open(&path).expect("hard-state store opens");
+    let initial = initial_hard_state();
+    store
+        .write_hard_state(initial)
+        .expect("initial state is durable");
+    let durable_image = std::fs::read(&path).expect("read the last durable image");
+
+    let interrupted = arm(DurabilityPoint::HardStateAfterRename);
+    store
+        .write_hard_state(replacement_hard_state())
+        .expect_err("the replacement stops before syncing its directory");
+    interrupted.assert_triggered();
+    drop(store);
+    assert_ne!(
+        std::fs::read(&path).expect("the replacement is visible"),
+        durable_image
+    );
+
+    for (point, expected_operation) in [
+        (
+            DurabilityPoint::RecoveryBeforeFileSync,
+            "sync recovered raft hard state",
+        ),
+        (
+            DurabilityPoint::DirectoryBeforeSync,
+            "sync recovered raft hard state directory",
+        ),
+    ] {
+        let guard = arm(point);
+        let error = FileRaftHardStateStore::open(&path)
+            .expect_err("a restart cannot return a store before the recovery barrier");
+        guard.assert_triggered();
+        assert!(
+            matches!(error, OpenRaftHardStateStoreError::Io { operation, .. } if operation == expected_operation),
+            "unexpected open failure: {error:?}"
+        );
+    }
+
+    // Model machine failure after the failed restart by keeping the last
+    // durable directory selection and dropping the unsynced replacement.
+    std::fs::write(&path, durable_image).expect("restore the durable image");
+    let reopened = FileRaftHardStateStore::open(&path).expect("durable state reopens");
+    assert_eq!(reopened.current(), initial);
 }
 
 const fn expected_state(

@@ -85,6 +85,60 @@ fn verify_snapshot_publication_window(point: DurabilityPoint, expected: Reopened
 }
 
 #[test]
+fn reopen_syncs_the_selected_snapshot_directory_after_an_interrupted_rename() {
+    let workspace = TestWorkspace::new("snapshot-reopen-barrier");
+    let directory = workspace.path("snapshots");
+    let snapshot = persisted_snapshot(5, b"selected snapshot");
+    let mut store = FileRaftSnapshotStore::open(&directory).expect("snapshot store opens");
+
+    let interrupted = arm(DurabilityPoint::SnapshotAfterManifestRename);
+    store
+        .write_snapshot(snapshot.clone())
+        .expect_err("the directory sync is interrupted");
+    interrupted.assert_triggered();
+    drop(store);
+
+    let guard = arm(DurabilityPoint::DirectoryBeforeSync);
+    let error = FileRaftSnapshotStore::open(&directory)
+        .expect_err("a visible manifest is not enough to adopt the snapshot");
+    guard.assert_triggered();
+    assert!(matches!(
+        error,
+        crate::OpenRaftSnapshotStoreError::Io {
+            operation: "sync recovered raft snapshot directory",
+            ..
+        }
+    ));
+
+    let reopened = FileRaftSnapshotStore::open(&directory).expect("snapshot store reopens");
+    assert_current_snapshot(&reopened, &snapshot);
+}
+
+#[test]
+fn reopen_syncs_a_resumable_snapshot_transfer_body() {
+    let workspace = TestWorkspace::new("pending-snapshot-reopen-barrier");
+    let directory = workspace.path("snapshots");
+    let snapshot = persisted_snapshot(5, b"staged bytes");
+    let mut store = FileRaftSnapshotStore::open(&directory).expect("snapshot store opens");
+    store
+        .stage_snapshot_chunk(&complete_staged_chunk(&snapshot))
+        .expect("snapshot stages");
+    drop(store);
+
+    let guard = arm(DurabilityPoint::RecoveryBeforeFileSync);
+    let error = FileRaftSnapshotStore::open(&directory)
+        .expect_err("recovery must not offer a resume offset for unsynced bytes");
+    guard.assert_triggered();
+    assert!(matches!(
+        error,
+        crate::OpenRaftSnapshotStoreError::Io {
+            operation: "sync recovered pending snapshot transfer body",
+            ..
+        }
+    ));
+}
+
+#[test]
 fn committed_snapshot_cleanup_matrix_preserves_the_new_current_snapshot() {
     let cases = [
         (

@@ -16,13 +16,8 @@ use std::{
 /// Named storage boundaries where a test may inject one synthetic I/O failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DurabilityPoint {
-    JournalOpenAfterSync,
-    JournalAfterAppend,
-    JournalAfterSync,
-    JournalCheckpointAfterWrite,
-    JournalCheckpointAfterSync,
-    JournalCheckpointAfterRename,
-    JournalCheckpointAfterDirectorySync,
+    RecoveryBeforeFileSync,
+    DirectoryBeforeSync,
     WalCheckpointAfterWrite,
     WalCheckpointAfterSync,
     WalCheckpointAfterDirectorySync,

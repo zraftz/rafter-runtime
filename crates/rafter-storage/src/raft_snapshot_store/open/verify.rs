@@ -11,6 +11,7 @@ use std::{
 
 use crate::{
     checksum::RunningCrc32,
+    durable_fs::sync_recovered_file,
     raft_snapshot_codec::{decode_raft_snapshot_header, SnapshotEnvelopeHeader},
     DecodeRaftSnapshotError,
 };
@@ -147,6 +148,7 @@ pub(super) fn verify_snapshot_envelope(
             actual: payload_crc.value(),
         }));
     }
+    sync_recovered_file(&file).map_err(io_error("sync recovered raft snapshot"))?;
     Ok(VerifiedSnapshotEnvelope {
         header,
         payload_crc32: expected_payload_crc,

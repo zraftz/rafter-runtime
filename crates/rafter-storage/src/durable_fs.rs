@@ -10,6 +10,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Makes a validated, visible file durable before its directory entry is adopted.
+pub(crate) fn sync_recovered_file(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    crate::storage_failpoint_test::check(
+        crate::storage_failpoint_test::DurabilityPoint::RecoveryBeforeFileSync,
+    )?;
+    file.sync_all()
+}
+
 pub(crate) fn sync_parent_directory(path: &Path) -> io::Result<()> {
     let parent = parent_directory(path);
     sync_directory(&parent)
@@ -22,7 +31,11 @@ fn parent_directory(path: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-fn sync_directory(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    crate::storage_failpoint_test::check(
+        crate::storage_failpoint_test::DurabilityPoint::DirectoryBeforeSync,
+    )?;
     let directory = File::open(path)?;
     directory.sync_all()
 }

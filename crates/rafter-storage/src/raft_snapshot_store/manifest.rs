@@ -9,11 +9,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::format::v1::snapshot_manifest::decode_manifest;
 pub(super) use crate::format::v1::snapshot_manifest::{encode_manifest, SnapshotManifest};
 pub use crate::format::v1::snapshot_manifest::{
     RaftSnapshotManifestDecodeError, RaftSnapshotManifestEncodeError,
 };
+use crate::{durable_fs::sync_recovered_file, format::v1::snapshot_manifest::decode_manifest};
 
 use super::OpenRaftSnapshotStoreError;
 
@@ -38,9 +38,13 @@ pub(super) fn read_manifest(
             path: manifest_path.to_path_buf(),
             source: error.into(),
         })?;
-    decode_manifest(&bytes)
-        .map(Some)
-        .map_err(OpenRaftSnapshotStoreError::Manifest)
+    let manifest = decode_manifest(&bytes).map_err(OpenRaftSnapshotStoreError::Manifest)?;
+    sync_recovered_file(&file).map_err(|error| OpenRaftSnapshotStoreError::Io {
+        operation: "sync recovered raft snapshot manifest",
+        path: manifest_path.to_path_buf(),
+        source: error.into(),
+    })?;
+    Ok(Some(manifest))
 }
 
 pub(super) fn manifest_path(directory: &Path) -> PathBuf {

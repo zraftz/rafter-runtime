@@ -11,8 +11,11 @@ use std::{
 };
 
 use crate::{
-    decode_raft_hard_state, durable_fs::sync_parent_directory, encode_raft_hard_state,
-    file_store_health::FileStoreHealth, file_store_ownership::SharedFileStoreOwnership,
+    decode_raft_hard_state,
+    durable_fs::{sync_parent_directory, sync_recovered_file, ParentDirectorySyncBatch},
+    encode_raft_hard_state,
+    file_store_health::FileStoreHealth,
+    file_store_ownership::SharedFileStoreOwnership,
     RaftHardState,
 };
 
@@ -35,13 +38,33 @@ pub struct FileRaftHardStateStore {
 impl FileRaftHardStateStore {
     /// Opens a Raft hard-state store at `path`.
     ///
+    /// A recovered state becomes usable only after its file and parent directory
+    /// are synchronized. A previous process may have stopped after a visible
+    /// replacement and before the directory sync.
+    ///
     /// # Errors
     ///
-    /// Returns [`OpenRaftHardStateStoreError::Decode`] when existing bytes are
-    /// corrupt, and [`OpenRaftHardStateStoreError::Io`] when the file cannot be
-    /// opened or read.
+    /// Returns [`OpenRaftHardStateStoreError::Decode`] for corrupt bytes, or
+    /// [`OpenRaftHardStateStoreError::Io`] if opening, reading, or syncing fails.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, OpenRaftHardStateStoreError> {
-        let path = path.as_ref().to_path_buf();
+        let path = path.as_ref();
+        let mut batch = ParentDirectorySyncBatch::new();
+        let store = Self::open_with_parent_sync_batch(path, &mut batch)?;
+        batch
+            .flush()
+            .map_err(|error| OpenRaftHardStateStoreError::Io {
+                operation: "sync recovered raft hard state directory",
+                path: path.to_path_buf(),
+                source: error.into(),
+            })?;
+        Ok(store)
+    }
+
+    pub(crate) fn open_with_parent_sync_batch(
+        path: &Path,
+        batch: &mut ParentDirectorySyncBatch,
+    ) -> Result<Self, OpenRaftHardStateStoreError> {
+        let path = path.to_path_buf();
         let mut file = match File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -64,6 +87,12 @@ impl FileRaftHardStateStore {
             })?;
         let current =
             decode_raft_hard_state(&bytes).map_err(OpenRaftHardStateStoreError::Decode)?;
+        sync_recovered_file(&file).map_err(|error| OpenRaftHardStateStoreError::Io {
+            operation: "sync recovered raft hard state",
+            path: path.clone(),
+            source: error.into(),
+        })?;
+        batch.record_parent_of(&path);
         Ok(Self {
             path,
             current,

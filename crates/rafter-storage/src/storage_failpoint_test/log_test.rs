@@ -15,6 +15,66 @@ use super::{
     DurabilityPoint,
 };
 
+#[test]
+fn reopen_syncs_an_intact_log_and_its_directory() {
+    let workspace = TestWorkspace::new("log-reopen-barrier");
+    let path = workspace.path("log");
+    let mut segment = FileRaftLogSegment::open(&path).expect("log opens");
+    let entries = log_entries();
+    segment
+        .append_entries(&entries)
+        .expect("log has a valid prefix");
+    drop(segment);
+
+    for (point, expected_operation) in [
+        (
+            DurabilityPoint::RecoveryBeforeFileSync,
+            "sync recovered raft log segment",
+        ),
+        (
+            DurabilityPoint::DirectoryBeforeSync,
+            "sync raft log segment directory",
+        ),
+    ] {
+        let guard = arm(point);
+        let error = FileRaftLogSegment::open(&path)
+            .expect_err("valid frames do not bypass the recovery barrier");
+        guard.assert_triggered();
+        assert!(matches!(
+            error,
+            crate::OpenRaftLogSegmentError::Io { operation, .. } if operation == expected_operation
+        ));
+    }
+
+    let reopened = FileRaftLogSegment::open(&path).expect("log reopens after the sync succeeds");
+    assert_eq!(reopened.replay_entries(), entries);
+}
+
+#[test]
+fn reopen_syncs_the_selected_log_compaction_marker() {
+    let workspace = TestWorkspace::new("log-marker-reopen-barrier");
+    let path = workspace.path("log");
+    let mut segment = FileRaftLogSegment::open(&path).expect("log opens");
+    segment
+        .append_entries(&log_entries())
+        .expect("entries append");
+    segment
+        .compact_prefix_through(LogIndex(2))
+        .expect("log compacts");
+    drop(segment);
+
+    let guard = arm(DurabilityPoint::RecoveryBeforeFileSync);
+    let error = FileRaftLogSegment::open(&path).expect_err("the compaction marker must sync");
+    guard.assert_triggered();
+    assert!(matches!(
+        error,
+        crate::OpenRaftLogSegmentError::Io {
+            operation: "sync recovered raft log compaction marker",
+            ..
+        }
+    ));
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReopenedRewrite {
     Original,

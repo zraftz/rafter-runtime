@@ -103,9 +103,9 @@ impl FileRaftNodeStores {
     /// <directory>/snapshots/
     /// ```
     ///
-    /// Fresh log-file and snapshot-directory creation syncs are batched and
-    /// flushed once before this function returns. Existing single-store
-    /// constructors keep their immediate-sync behavior.
+    /// Each store synchronizes the authoritative files it adopts. Their
+    /// shared parent-directory barrier is batched and flushed before any
+    /// store is returned.
     ///
     /// # Errors
     ///
@@ -153,16 +153,23 @@ impl FileRaftNodeStores {
         }
 
         let ownership = acquire_file_store_ownership(&directory).map_err(ownership_error)?;
-        let mut hard_state = FileRaftHardStateStore::open(directory.join("hard-state"))
-            .map_err(OpenFileRaftNodeStoresError::HardState)?;
-
         let mut sync_batch = ParentDirectorySyncBatch::new();
+        let mut hard_state = FileRaftHardStateStore::open_with_parent_sync_batch(
+            &directory.join("hard-state"),
+            &mut sync_batch,
+        )
+        .map_err(OpenFileRaftNodeStoresError::HardState)?;
+
         let log_path = directory.join("log");
         let mut log_segment = match log_open_mode {
             LogOpenMode::Strict => {
                 FileRaftLogSegment::open_with_parent_sync_batch(log_path, &mut sync_batch)
             }
             LogOpenMode::RepairUncommittedTail => {
+                // Tail repair interprets hard state as a durable commit floor.
+                sync_batch
+                    .flush()
+                    .map_err(|error| sync_error(&directory, error))?;
                 let commit_index = hard_state.current().commit_index;
                 FileRaftLogSegment::open_with_parent_sync_batch_repairing_uncommitted_tail(
                     log_path,

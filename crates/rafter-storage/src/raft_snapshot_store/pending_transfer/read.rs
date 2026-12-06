@@ -8,7 +8,7 @@ use std::{fs::File, io::Read, path::Path};
 
 use rafter::PendingSnapshotTransfer;
 
-use crate::checksum::RunningCrc32;
+use crate::{checksum::RunningCrc32, durable_fs::sync_recovered_file};
 
 use super::{
     super::{
@@ -42,7 +42,8 @@ pub(in crate::raft_snapshot_store) fn read_pending_snapshot_transfer(
     directory: &Path,
 ) -> Result<OpenedPendingSnapshotTransfer, OpenRaftSnapshotStoreError> {
     let manifest_path = pending_snapshot_transfer_path(directory);
-    let Some(manifest) = read_pending_snapshot_transfer_manifest(&manifest_path)? else {
+    let Some((manifest, manifest_file)) = read_pending_snapshot_transfer_manifest(&manifest_path)?
+    else {
         return Ok((None, None));
     };
     let body_path = pending_snapshot_transfer_body_path(directory);
@@ -95,6 +96,17 @@ pub(in crate::raft_snapshot_store) fn read_pending_snapshot_transfer(
             }),
         ));
     }
+
+    sync_recovered_file(&file).map_err(|error| OpenRaftSnapshotStoreError::Io {
+        operation: "sync recovered pending snapshot transfer body",
+        path: body_path,
+        source: error.into(),
+    })?;
+    sync_recovered_file(&manifest_file).map_err(|error| OpenRaftSnapshotStoreError::Io {
+        operation: "sync recovered pending snapshot transfer manifest",
+        path: manifest_path,
+        source: error.into(),
+    })?;
 
     let recovery = (body_len > manifest.received_payload_len).then_some(
         PendingSnapshotTransferRecovery::IgnoredUnpublishedSuffix {
@@ -169,7 +181,7 @@ fn discard_inconsistent_staging(directory: &Path) -> Result<(), OpenRaftSnapshot
 
 fn read_pending_snapshot_transfer_manifest(
     path: &Path,
-) -> Result<Option<PendingTransferManifest>, OpenRaftSnapshotStoreError> {
+) -> Result<Option<(PendingTransferManifest, File)>, OpenRaftSnapshotStoreError> {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -188,7 +200,7 @@ fn read_pending_snapshot_transfer_manifest(
             path: path.to_path_buf(),
             source: error.into(),
         })?;
-    decode_pending_snapshot_transfer_manifest(&bytes)
-        .map(Some)
-        .map_err(OpenRaftSnapshotStoreError::PendingTransfer)
+    let manifest = decode_pending_snapshot_transfer_manifest(&bytes)
+        .map_err(OpenRaftSnapshotStoreError::PendingTransfer)?;
+    Ok(Some((manifest, file)))
 }

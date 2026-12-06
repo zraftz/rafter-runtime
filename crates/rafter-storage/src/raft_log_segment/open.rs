@@ -16,7 +16,7 @@ use super::{
     FileRaftLogSegment, NonContiguousRaftEntry, OpenRaftLogSegmentError,
 };
 use crate::{
-    durable_fs::{sync_parent_directory, ParentDirectorySyncBatch},
+    durable_fs::{sync_parent_directory, sync_recovered_file, ParentDirectorySyncBatch},
     file_store_health::FileStoreHealth,
     raft_log_compaction::decode_raft_log_compaction_marker,
 };
@@ -32,14 +32,15 @@ impl FileRaftLogSegment {
     /// Returns [`OpenRaftLogSegmentError::Replay`] when existing bytes are
     /// corrupt or end in a partial frame, [`OpenRaftLogSegmentError::NonContiguous`]
     /// when replayed entries skip an index, and [`OpenRaftLogSegmentError::Io`]
-    /// when the file cannot be opened or read.
+    /// when the files or their directory cannot be opened, read, or synced.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, OpenRaftLogSegmentError> {
-        Self::open_with_creation_sync(path.as_ref(), CreationSync::Immediate, OpenMode::Strict)
+        Self::open_with_parent_sync(path.as_ref(), ParentSync::Immediate, OpenMode::Strict)
     }
 
     /// Opens a Raft log segment, truncating only a corrupt, partial, or
     /// non-contiguous uncommitted tail when the durable `commit_index` proves
-    /// the retained prefix is sufficient to recover safely.
+    /// the retained prefix is sufficient to recover safely. The resulting
+    /// log and directory are synced before the segment is returned.
     ///
     /// This is intentionally separate from [`Self::open`], which remains
     /// fail-loud. Repair is allowed only when the log's compacted prefix plus
@@ -54,9 +55,9 @@ impl FileRaftLogSegment {
         path: impl AsRef<Path>,
         durable_commit_index: LogIndex,
     ) -> Result<Self, OpenRaftLogSegmentError> {
-        Self::open_with_creation_sync(
+        Self::open_with_parent_sync(
             path.as_ref(),
-            CreationSync::Immediate,
+            ParentSync::Immediate,
             OpenMode::RepairUncommittedTail {
                 durable_commit_index,
             },
@@ -67,11 +68,7 @@ impl FileRaftLogSegment {
         path: impl AsRef<Path>,
         batch: &mut ParentDirectorySyncBatch,
     ) -> Result<Self, OpenRaftLogSegmentError> {
-        Self::open_with_creation_sync(
-            path.as_ref(),
-            CreationSync::Batched(batch),
-            OpenMode::Strict,
-        )
+        Self::open_with_parent_sync(path.as_ref(), ParentSync::Batched(batch), OpenMode::Strict)
     }
 
     pub(crate) fn open_with_parent_sync_batch_repairing_uncommitted_tail(
@@ -79,27 +76,20 @@ impl FileRaftLogSegment {
         batch: &mut ParentDirectorySyncBatch,
         durable_commit_index: LogIndex,
     ) -> Result<Self, OpenRaftLogSegmentError> {
-        Self::open_with_creation_sync(
+        Self::open_with_parent_sync(
             path.as_ref(),
-            CreationSync::Batched(batch),
+            ParentSync::Batched(batch),
             OpenMode::RepairUncommittedTail {
                 durable_commit_index,
             },
         )
     }
 
-    fn open_with_creation_sync(
+    fn open_with_parent_sync(
         path: &Path,
-        creation_sync: CreationSync<'_>,
+        parent_sync: ParentSync<'_>,
         mode: OpenMode,
     ) -> Result<Self, OpenRaftLogSegmentError> {
-        let existed = path
-            .try_exists()
-            .map_err(|error| OpenRaftLogSegmentError::Io {
-                operation: "stat raft log segment",
-                path: path.to_path_buf(),
-                source: error.into(),
-            })?;
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -110,18 +100,6 @@ impl FileRaftLogSegment {
                 path: path.to_path_buf(),
                 source: error.into(),
             })?;
-        if !existed {
-            match creation_sync {
-                CreationSync::Immediate => {
-                    sync_parent_directory(path).map_err(|error| OpenRaftLogSegmentError::Io {
-                        operation: "sync raft log segment directory",
-                        path: path.to_path_buf(),
-                        source: error.into(),
-                    })?;
-                }
-                CreationSync::Batched(batch) => batch.record_parent_of(path),
-            }
-        }
 
         let file_len = file
             .metadata()
@@ -145,12 +123,26 @@ impl FileRaftLogSegment {
             replay_entries_for_open(scan, compacted_through, mode)?;
         if let Some(offset) = repair_truncate_offset {
             file.set_len(offset)
-                .and_then(|()| file.sync_all())
                 .map_err(|error| OpenRaftLogSegmentError::Io {
                     operation: "truncate corrupt uncommitted raft log tail",
                     path: path.to_path_buf(),
                     source: error.into(),
                 })?;
+        }
+        sync_recovered_file(&file).map_err(|error| OpenRaftLogSegmentError::Io {
+            operation: "sync recovered raft log segment",
+            path: path.to_path_buf(),
+            source: error.into(),
+        })?;
+        match parent_sync {
+            ParentSync::Immediate => {
+                sync_parent_directory(path).map_err(|error| OpenRaftLogSegmentError::Io {
+                    operation: "sync raft log segment directory",
+                    path: path.to_path_buf(),
+                    source: error.into(),
+                })?;
+            }
+            ParentSync::Batched(batch) => batch.record_parent_of(path),
         }
         Ok(Self {
             file,
@@ -163,7 +155,7 @@ impl FileRaftLogSegment {
     }
 }
 
-enum CreationSync<'a> {
+enum ParentSync<'a> {
     Immediate,
     Batched(&'a mut ParentDirectorySyncBatch),
 }
@@ -283,8 +275,15 @@ fn read_compaction_marker(path: &Path) -> Result<LogIndex, OpenRaftLogSegmentErr
     file.read_to_end(&mut bytes)
         .map_err(|error| OpenRaftLogSegmentError::Io {
             operation: "read raft log compaction marker",
-            path: marker_path,
+            path: marker_path.clone(),
             source: error.into(),
         })?;
-    decode_raft_log_compaction_marker(&bytes).map_err(OpenRaftLogSegmentError::CompactionMarker)
+    let compacted = decode_raft_log_compaction_marker(&bytes)
+        .map_err(OpenRaftLogSegmentError::CompactionMarker)?;
+    sync_recovered_file(&file).map_err(|error| OpenRaftLogSegmentError::Io {
+        operation: "sync recovered raft log compaction marker",
+        path: marker_path,
+        source: error.into(),
+    })?;
+    Ok(compacted)
 }
