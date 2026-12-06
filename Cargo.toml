@@ -1,0 +1,24 @@
+[workspace]
+members = [
+    "crates/rafter-crc32",
+    "crates/rafter-runtime-api",
+    "crates/rafter-runtime",
+    "crates/rafter-storage",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.88"
+
+[workspace.dependencies]
+rafter = { git = "https://github.com/zraftz/rafter.git", rev = "cbd84f3c1cb1033f05522ce9036eb699c356e11e" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"

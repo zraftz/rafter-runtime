@@ -1,0 +1,31 @@
+schema = 1
+default = "check"
+
+[execution]
+repository_state = "preserve"
+
+[tasks.format]
+description = "Check Rust formatting."
+run = ["cargo", "fmt", "--all", "--", "--check"]
+tools = ["cargo"]
+
+[tasks.architecture]
+description = "Check the runtime workspace's architecture contract."
+run = ["zrail", "check"]
+tools = ["zrail"]
+
+[tasks.clippy]
+description = "Lint the runtime workspace and its tests with warnings denied."
+run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"]
+tools = ["cargo"]
+resources = ["cargo-target"]
+
+[tasks.test]
+description = "Run the runtime workspace's tests."
+run = ["cargo", "test", "--locked", "--workspace"]
+tools = ["cargo"]
+resources = ["cargo-target"]
+
+[tasks.check]
+description = "Check formatting, architecture, lints, and tests."
+needs = ["format", "architecture", "clippy", "test"]
