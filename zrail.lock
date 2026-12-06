@@ -2,12 +2,12 @@
 schema = 3
 semantics = 6
 producer = "0.0.3-rc.8"
-contract_sha256 = "650eb80b3a353ed7f31f5f131ffc9037a9237bd9c7abaac89f074e987783a2be"
+contract_sha256 = "6cc1f898dc59988dc42034b118faf84629a4a429a7538ff80311f3712ab28b44"
 
 [analysis]
-inventory_sha256 = "ef64752eb013b151677ea4c3a9cb3debb3e7ca8f8a9efc5f6176b148c45bbb65"
+inventory_sha256 = "103c35a90a4a061ba921af02cd5eb79787da462dfcb5434369a36752506d4d76"
 exclusions_sha256 = "558ec057ec16458b06b14492225f2c7fc82945aacba1d6ebd42f6bd7290a43d9"
-cargo_lock_sha256 = "03fe4c5768286b552310dc1acc6f8a4ada29a38f56532763ca0a18838598e503"
+cargo_lock_sha256 = "af0780fc6a4f7793e34c602975eda29a4c308ac215a2cf186546cf5319975453"
 cargo_features_sha256 = "6858afcf88b979ef194d033aa24d4297357a331387ca247c518933ee8a4f4d92"
 feature_worlds_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 feature_worlds = 0
@@ -16,15 +16,15 @@ targets = 14
 physical_rust_files = 218
 base_source_contexts = 333
 derived_source_contexts = 0
-source_facts = 80027
-projection_queries = 230249
+source_facts = 80036
+projection_queries = 230267
 projected_facts = 15
 unresolved_bindings = 0
 analyzer_semantics = 6
 
 [[analysis.contract_source]]
 path = "zrail.toml"
-sha256 = "0950ec808b861829d46579b8eb7af20dafcf261ad4ead82bf35dac21758089a6"
+sha256 = "3f2a1c633a8d099c6a9ed392c71d231cdda94e60070321a03bebf79cba0a7247"
 
 [[package]]
 name = "rafter-crc32"
@@ -45,8 +45,7 @@ default_features = true
 [package.dependency.source]
 kind = "git"
 repository = "https://github.com/zraftz/rafter.git"
-rev = "874846e6673cf5f4c2f46e1d7b3aa16bd310766a"
-requirement = "=0.0.2-alpha.1"
+rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0"
 
 [[package.dependency]]
 alias = "rafter-runtime-api"
@@ -60,7 +59,6 @@ default_features = true
 [package.dependency.source]
 kind = "workspace-member"
 directory = "crates/rafter-runtime-api"
-requirement = "=0.0.2-alpha.1"
 
 [[package.dependency]]
 alias = "rafter-storage"
@@ -74,7 +72,6 @@ default_features = true
 [package.dependency.source]
 kind = "workspace-member"
 directory = "crates/rafter-storage"
-requirement = "=0.0.2-alpha.1"
 
 [[package]]
 name = "rafter-runtime-api"
@@ -91,8 +88,7 @@ default_features = true
 [package.dependency.source]
 kind = "git"
 repository = "https://github.com/zraftz/rafter.git"
-rev = "874846e6673cf5f4c2f46e1d7b3aa16bd310766a"
-requirement = "=0.0.2-alpha.1"
+rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0"
 
 [[package]]
 name = "rafter-storage"
@@ -122,8 +118,7 @@ default_features = true
 [package.dependency.source]
 kind = "git"
 repository = "https://github.com/zraftz/rafter.git"
-rev = "874846e6673cf5f4c2f46e1d7b3aa16bd310766a"
-requirement = "=0.0.2-alpha.1"
+rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0"
 
 [[package.dependency]]
 alias = "rafter-crc32"
@@ -137,7 +132,6 @@ default_features = true
 [package.dependency.source]
 kind = "workspace-member"
 directory = "crates/rafter-crc32"
-requirement = "=0.0.2-alpha.1"
 
 [[ratchet]]
 rule = "rust.file-size"

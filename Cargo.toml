@@ -14,7 +14,7 @@ repository = "https://github.com/zraftz/rafter-runtime"
 rust-version = "1.88"
 
 [workspace.dependencies]
-rafter = { git = "https://github.com/zraftz/rafter.git", rev = "874846e6673cf5f4c2f46e1d7b3aa16bd310766a", version = "=0.0.2-alpha.1" }
+rafter = { git = "https://github.com/zraftz/rafter.git", rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
