@@ -162,6 +162,7 @@ impl RaftRuntimeFatalError {
             }),
             RaftRuntimeError::Bootstrap(_)
             | RaftRuntimeError::PendingSnapshotTransferResume(_)
+            | RaftRuntimeError::MultipleSnapshotCompletions
             | RaftRuntimeError::SnapshotAheadOfCommit { .. }
             | RaftRuntimeError::SnapshotAheadOfApplied { .. }
             | RaftRuntimeError::SnapshotBelowInstalledBoundary { .. }

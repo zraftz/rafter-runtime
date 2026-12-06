@@ -33,6 +33,9 @@ impl fmt::Display for RaftRuntimeError {
             Self::SnapshotWrite(error) => {
                 write!(formatter, "Raft snapshot could not be written: {error}")
             }
+            Self::MultipleSnapshotCompletions => formatter.write_str(
+                "Raft batches may contain one whole snapshot or final snapshot chunk",
+            ),
             Self::PendingSnapshotTransferResume(error) => write!(
                 formatter,
                 "pending Raft snapshot transfer could not be resumed: {error}"

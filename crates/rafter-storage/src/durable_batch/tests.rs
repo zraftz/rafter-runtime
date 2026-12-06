@@ -227,3 +227,49 @@ fn commit_beyond_log_and_maximum_index_are_rejected_before_writing() {
     assert_eq!(l.sync_count(), 0);
     assert_eq!(h.current(), RaftHardState::default());
 }
+
+#[test]
+fn measured_record_sizes_match_the_codec_for_every_entry_kind() {
+    use rafter::{ConfigurationEntry, ConfigurationId, JointMembership, MembershipSet};
+
+    let old = MembershipSet::new(vec![NodeId(1)], vec![NodeId(2)]).unwrap();
+    let new = MembershipSet::new(vec![NodeId(2), NodeId(3)], Vec::new()).unwrap();
+    let entries = vec![
+        PersistedRaftLogEntry::noop(LogIndex(1), Term(1)),
+        entry(2, b"application"),
+        PersistedRaftLogEntry::configuration(
+            LogIndex(3),
+            Term(1),
+            ConfigurationEntry::stable(ConfigurationId(3), old.clone()),
+        ),
+        PersistedRaftLogEntry::configuration(
+            LogIndex(4),
+            Term(1),
+            ConfigurationEntry::joint(ConfigurationId(4), JointMembership::new(old, new)),
+        ),
+    ];
+    let widths: Vec<_> = entries
+        .iter()
+        .map(|entry| codec::framed_entry_bytes(&entry.kind))
+        .collect();
+    for (entry, predicted) in entries.iter().zip(&widths) {
+        assert_eq!(
+            *predicted,
+            4 + crate::encode_raft_log_entry(entry).unwrap().len()
+        );
+    }
+
+    let record = codec::Record {
+        operation: 1,
+        compact: None,
+        truncate: None,
+        hard: Some(hard(4)),
+        entries,
+    };
+    let mut frame = Vec::new();
+    codec::encode_reusing(&record, &mut frame).unwrap();
+    assert_eq!(
+        codec::record_prefix_bytes(true) + widths.iter().sum::<usize>(),
+        frame.len() - codec::HEADER - codec::TRAILER,
+    );
+}

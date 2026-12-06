@@ -27,6 +27,30 @@ const RAFT_LOG_ENTRY_KIND_STABLE_CONFIGURATION: u8 = 1;
 const RAFT_LOG_ENTRY_KIND_JOINT_CONFIGURATION: u8 = 2;
 const RAFT_LOG_ENTRY_KIND_NOOP: u8 = 3;
 
+/// The encoded RFLE width, including its checksum and kind tag.
+pub(crate) fn encoded_raft_log_entry_len(kind: &LogEntryKind) -> usize {
+    const ENVELOPE_BYTES: usize = 4 + 1 + 8 + 8 + 1 + 4;
+    let payload = match kind {
+        LogEntryKind::Application(payload) => 4_usize.saturating_add(payload.len()),
+        LogEntryKind::Configuration(ConfigurationEntry::Stable { membership, .. }) => {
+            8_usize.saturating_add(membership_bytes(membership))
+        }
+        LogEntryKind::Configuration(ConfigurationEntry::Joint { membership, .. }) => 8_usize
+            .saturating_add(membership_bytes(membership.old()))
+            .saturating_add(membership_bytes(membership.new_membership())),
+        LogEntryKind::Noop => 0,
+    };
+    ENVELOPE_BYTES.saturating_add(payload)
+}
+
+fn membership_bytes(membership: &MembershipSet) -> usize {
+    let ids = membership
+        .voters()
+        .len()
+        .saturating_add(membership.learners().len());
+    8_usize.saturating_add(ids.saturating_mul(8))
+}
+
 /// Encodes one persisted Raft log entry into a versioned, checksummed envelope.
 ///
 /// Layout:

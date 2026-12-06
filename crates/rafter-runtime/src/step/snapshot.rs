@@ -5,10 +5,30 @@
 //! leader chunk directives are materialized from the store after the fence.
 //! Nothing here decides output order — it rewrites one variant and no more.
 
-use rafter::{Message, Output as RaftOutput, SnapshotChunkSource};
+use rafter::{Input as RaftInput, Message, Output as RaftOutput, SnapshotChunkSource};
 use rafter_storage::{RaftHardStateStore, RaftLogSegment, RaftSnapshotStore};
 
 use crate::{DurableRaftNode, RaftRuntimeError};
+
+/// A current-only source can serve one snapshot payload at a time. Count
+/// inputs that could promote a snapshot before stepping any of them.
+pub(super) fn validate_batch(inputs: &[RaftInput]) -> Result<(), RaftRuntimeError> {
+    let mut can_complete = inputs.iter().filter(|input| match input {
+        RaftInput::Message {
+            message: Message::InstallSnapshot(_),
+            ..
+        } => true,
+        RaftInput::Message {
+            message: Message::InstallSnapshotChunk(chunk),
+            ..
+        } => chunk.done,
+        _ => false,
+    });
+    if can_complete.nth(1).is_some() {
+        return Err(RaftRuntimeError::MultipleSnapshotCompletions);
+    }
+    Ok(())
+}
 
 impl<H: RaftHardStateStore, L: RaftLogSegment, S: RaftSnapshotStore + SnapshotChunkSource>
     DurableRaftNode<H, L, S>

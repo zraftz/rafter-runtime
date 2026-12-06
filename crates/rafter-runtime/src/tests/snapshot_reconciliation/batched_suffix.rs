@@ -1,6 +1,12 @@
 //! Batched appends around an installation still publish commit metadata last.
 
 use super::*;
+use crate::tests::{
+    file_backed_fixture::TestDirectory,
+    snapshot::{applied_snapshot_from, install_snapshot_chunk_at_term, snapshot_chunk_input},
+};
+use rafter::SnapshotChunkRequest;
+use rafter_storage::{FileRaftNodeStores, PersistedRaftSnapshot};
 
 #[test]
 fn snapshot_reconciliation_with_batched_append_survives_every_crash_cut() {
@@ -140,4 +146,130 @@ fn snapshot_reconciliation_rejects_committed_boundary_conflict_before_writes() {
         Err(RaftRuntimeError::LogPrefixDiverged { index: LogIndex(2) })
     ));
     assert!(cut.mutations().is_empty());
+}
+
+#[test]
+fn splitting_snapshot_batches_keeps_each_apply_payload_addressable() {
+    let directory = TestDirectory::new("snapshot-batch-boundary");
+    let (hard_state, log, snapshots) = FileRaftNodeStores::open(directory.path())
+        .expect("file stores open")
+        .into_parts();
+    let mut follower = DurableRaftNode::with_storage_and_snapshot_store(
+        raft_config(3, &[2]),
+        hard_state,
+        log,
+        snapshots,
+    )
+    .expect("file-backed follower opens");
+    let first = raft_snapshot(5, 5, 5, b"snapshot from a previous chunk");
+    let first_descriptor =
+        RaftSnapshot::from_payload(first.metadata.clone(), &first.application_payload);
+    let split = 7;
+    let _ = install_snapshot_chunk_at_term(
+        &mut follower,
+        &first,
+        first_descriptor.transfer_id(),
+        Term(5),
+        0,
+        split,
+    );
+    let pending_before = follower
+        .snapshot_store()
+        .current_pending_snapshot_transfer()
+        .expect("first chunk is staged before the batch");
+    assert_eq!(pending_before.received_len, split as u64);
+    let final_chunk = snapshot_chunk_input(
+        &first,
+        first_descriptor.transfer_id(),
+        Term(5),
+        split,
+        first.application_payload.len(),
+    );
+    let append = RaftInput::Message {
+        from: RaftNodeId(2),
+        message: Message::AppendEntries(AppendEntries {
+            sequence: 1,
+            term: Term(5),
+            leader_id: RaftNodeId(2),
+            prev_log_index: LogIndex(5),
+            prev_log_term: Term(5),
+            entries: vec![LogEntry::application(
+                Term(5),
+                b"between snapshots".to_vec(),
+            )]
+            .into(),
+            leader_commit: LogIndex(6),
+        }),
+    };
+    let second = raft_snapshot(10, 5, 5, b"newer snapshot");
+    let second_install = RaftInput::Message {
+        from: RaftNodeId(2),
+        message: Message::InstallSnapshot(rafter::InstallSnapshot {
+            term: Term(5),
+            leader_id: RaftNodeId(2),
+            metadata: second.metadata.clone(),
+            application_payload: second.application_payload.clone(),
+        }),
+    };
+
+    assert_eq!(
+        follower.step_batch(vec![
+            final_chunk.clone(),
+            append.clone(),
+            second_install.clone()
+        ]),
+        Err(RaftRuntimeError::MultipleSnapshotCompletions)
+    );
+    assert_eq!(follower.snapshot_index(), LogIndex::ZERO);
+    assert_eq!(follower.commit_index(), LogIndex::ZERO);
+    assert_eq!(
+        follower
+            .snapshot_store()
+            .current_pending_snapshot_transfer(),
+        Some(pending_before)
+    );
+
+    let outputs = follower
+        .step_batch(vec![final_chunk, append])
+        .expect("one completion can be batched with an append");
+    assert_snapshot_payload(follower.snapshot_store(), &outputs, &first);
+    let applied: Vec<_> = outputs
+        .iter()
+        .filter(|output| {
+            matches!(
+                output,
+                RaftOutput::ApplySnapshot { .. } | RaftOutput::Apply { .. }
+            )
+        })
+        .collect();
+    assert!(matches!(
+        applied.as_slice(),
+        [RaftOutput::ApplySnapshot { snapshot }, RaftOutput::Apply { index: LogIndex(6), payload, .. }]
+            if snapshot == &first_descriptor && payload.as_ref() == b"between snapshots"
+    ));
+    let outputs = follower
+        .step(second_install)
+        .expect("the second snapshot can now complete");
+    assert_snapshot_payload(follower.snapshot_store(), &outputs, &second);
+}
+
+fn assert_snapshot_payload(
+    source: &impl SnapshotChunkSource,
+    outputs: &[RaftOutput],
+    expected: &PersistedRaftSnapshot,
+) {
+    let snapshot = applied_snapshot_from(outputs);
+    assert_eq!(snapshot.metadata, expected.metadata);
+    let bytes = source.snapshot_chunk(SnapshotChunkRequest {
+        transfer_id: snapshot.transfer_id(),
+        metadata: &snapshot.metadata,
+        total_payload_len: snapshot.application_payload_len,
+        application_payload_crc32: snapshot.application_payload_crc32,
+        offset: 0,
+        len: u32::try_from(snapshot.application_payload_len).expect("small test payload"),
+    });
+    assert_eq!(
+        bytes.as_deref(),
+        Some(expected.application_payload.as_slice())
+    );
 }

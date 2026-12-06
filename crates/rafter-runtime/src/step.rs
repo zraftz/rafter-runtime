@@ -28,6 +28,10 @@ impl<H: RaftHardStateStore, L: RaftLogSegment, S: RaftSnapshotStore + SnapshotCh
     /// snapshot chunks, promoted snapshots, compaction, and newly accepted
     /// log entries before returning outputs.
     ///
+    /// Read the payload for any returned [`RaftOutput::ApplySnapshot`] through
+    /// [`DurableRaftNode::snapshot_store`] before another step or local
+    /// compaction can replace it.
+    ///
     /// Leader-side [`RaftOutput::SendSnapshotChunk`] directives never reach
     /// the caller: after persistence, each one is resolved against the
     /// snapshot store into a [`RaftOutput::Send`] carrying the materialized
@@ -87,8 +91,8 @@ impl<H: RaftHardStateStore, L: RaftLogSegment, S: RaftSnapshotStore + SnapshotCh
     /// effects before releasing outputs.
     ///
     /// This is the proposal-shaped sibling of [`DurableRaftNode::step_batch`]:
-    /// it preserves the same all-or-nothing runtime durability fence while
-    /// avoiding a generic input stream for the hot write path.
+    /// it withholds outputs until persistence completes while avoiding a
+    /// generic input stream for the hot write path.
     ///
     /// # Errors
     ///
@@ -109,25 +113,32 @@ impl<H: RaftHardStateStore, L: RaftLogSegment, S: RaftSnapshotStore + SnapshotCh
     /// effects before releasing outputs — group commit.
     ///
     /// Outputs from every batched input are withheld until persistence
-    /// completes. A failed batch releases no outputs and poisons the runtime.
+    /// completes.
     /// Term and vote changes are fenced first, retaining the previous durable
     /// commit index and committed configuration. After snapshot and log work,
     /// a final hard-state write publishes the batch's new commit metadata.
-    /// Newly accepted log entries across the whole batch land in one suffix
-    /// append: a batch of proposals costs one log flush per batch. Staged
-    /// snapshot chunks and promotions persist in kernel output order, as in
-    /// single-input steps.
+    /// Newly accepted log entries are appended as one suffix. WAL-backed
+    /// storage can commit a batch that fits one record in a single flush and
+    /// writes larger suffixes in smaller records. Staged snapshot chunks and
+    /// promotions persist in kernel output order, as in single-input steps.
+    ///
+    /// Include at most one whole snapshot or final snapshot chunk in a batch.
+    /// Consume any returned [`RaftOutput::ApplySnapshot`] payload as described
+    /// in [`DurableRaftNode::step`].
     ///
     /// [`RaftOutput::SendSnapshotChunk`] directives are resolved exactly as
     /// [`DurableRaftNode::step`] resolves them.
     ///
     /// # Errors
     ///
-    /// Returns a persistence error when changed durable state cannot be
-    /// written; the runtime is then poisoned until restart and no output
-    /// from the failed batch is released. A poisoned runtime's accessors
-    /// may report in-memory state ahead of what was persisted — restart
-    /// from durable storage is the only recovery.
+    /// [`RaftRuntimeError::MultipleSnapshotCompletions`] refuses the entire
+    /// batch before any changes. Split it at the snapshot completion inputs
+    /// and consume each batch's outputs before stepping the next one.
+    ///
+    /// A persistence failure poisons the runtime and suppresses all outputs
+    /// from the failed batch. A poisoned runtime's accessors can report
+    /// in-memory state ahead of the persisted state. Reopen from durable
+    /// storage to recover.
     pub fn step_batch(
         &mut self,
         inputs: Vec<RaftInput>,
@@ -137,6 +148,9 @@ impl<H: RaftHardStateStore, L: RaftLogSegment, S: RaftSnapshotStore + SnapshotCh
                 Some(input) => self.step(input),
                 None => unreachable!("len was checked"),
             };
+        }
+        if self.fatal_error.is_none() {
+            snapshot::validate_batch(&inputs)?;
         }
         self.step_and_persist(|node| node.step_batch(inputs))
     }

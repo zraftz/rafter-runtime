@@ -1,9 +1,10 @@
 //! Checksummed atomic records containing existing RFLE/RFHS envelopes.
 use crate::{
     crc32, decode_raft_hard_state, decode_raft_log_entry, encode_raft_hard_state,
-    format::v1::log_entry::encode_raft_log_entry_appending, PersistedRaftLogEntry, RaftHardState,
+    format::v1::log_entry::{encode_raft_log_entry_appending, encoded_raft_log_entry_len},
+    PersistedRaftLogEntry, RaftHardState,
 };
-use rafter::LogIndex;
+use rafter::{LogEntryKind, LogIndex};
 use std::io;
 
 pub(super) const MAGIC: &[u8; 8] = b"RFWB\0\0\0\x01";
@@ -11,6 +12,30 @@ pub(super) const HEADER: usize = 16;
 pub(super) const TRAILER: usize = 8;
 pub(super) const MAX_BODY: usize = 64 * 1024 * 1024;
 pub(super) const MAX_RETAINED_ENCODE_BUFFER: usize = 4 * 1024 * 1024;
+const BODY_PREFIX: usize = 8 + 8 + 8 + 1 + 4;
+const HARD_STATE_BYTES: usize = 51;
+
+pub(super) fn record_prefix_bytes(has_hard_state: bool) -> usize {
+    BODY_PREFIX + usize::from(has_hard_state) * HARD_STATE_BYTES
+}
+
+pub(super) fn framed_entry_bytes(kind: &LogEntryKind) -> usize {
+    4_usize.saturating_add(encoded_raft_log_entry_len(kind))
+}
+
+pub(super) fn fits_record(record: &Record) -> bool {
+    record
+        .entries
+        .iter()
+        .try_fold(
+            record_prefix_bytes(record.hard.is_some()),
+            |bytes, entry| {
+                let bytes = bytes.saturating_add(framed_entry_bytes(&entry.kind));
+                (bytes <= MAX_BODY).then_some(bytes)
+            },
+        )
+        .is_some()
+}
 
 #[derive(Debug)]
 pub(super) struct Record {
@@ -89,7 +114,7 @@ pub(super) fn body_size(header: &[u8; HEADER]) -> io::Result<usize> {
         return Err(invalid("corrupt WAL record header"));
     }
     let size = size as usize;
-    if !(29..=MAX_BODY).contains(&size) {
+    if !(BODY_PREFIX..=MAX_BODY).contains(&size) {
         return Err(invalid("invalid WAL record size"));
     }
     Ok(size)
@@ -110,7 +135,10 @@ pub(super) fn decode(body: &[u8], trailer: [u8; TRAILER]) -> io::Result<Record> 
     let truncate = optional_index(reader.u64()?);
     let hard = match reader.take(1)?[0] {
         0 => None,
-        1 => Some(decode_raft_hard_state(reader.take(51)?).map_err(|e| invalid(e.to_string()))?),
+        1 => Some(
+            decode_raft_hard_state(reader.take(HARD_STATE_BYTES)?)
+                .map_err(|e| invalid(e.to_string()))?,
+        ),
         _ => return Err(invalid("invalid hard-state flag")),
     };
     let count = reader.u32()? as usize;

@@ -221,3 +221,74 @@ fn changed_term_retains_separate_term_log_and_commit_fences() {
     assert_eq!(node.log_segment.sync_count() - before, 3);
     assert_eq!(node.hard_state_store.current().current_term, Term(2));
 }
+
+#[test]
+fn oversized_proposal_batch_publishes_bounded_log_records_before_commit() {
+    use rafter::ClientProposalInput;
+
+    const PROPOSALS: u64 = 256;
+    let dir = TestDirectory::new("bounded-proposal-wal");
+    let (hard, log, snapshots) = WalRaftNodeStores::open(dir.path()).unwrap().into_parts();
+    let mut node =
+        DurableRaftNode::with_storage_and_snapshot_store(raft_config(1, &[]), hard, log, snapshots)
+            .unwrap();
+    node.step(RaftInput::Tick).unwrap();
+    assert_eq!(node.commit_index(), LogIndex(1));
+    let before = node.log_segment.sync_count();
+    let proposals = (0..PROPOSALS)
+        .map(|_| ClientProposalInput {
+            proposal_id: None,
+            payload: vec![7; 256 * 1024],
+        })
+        .collect();
+
+    let outputs = node
+        .step_proposal_batch(proposals)
+        .expect("individually encodable proposals fit in multiple WAL records");
+    assert_eq!(
+        node.log_segment.sync_count() - before,
+        3,
+        "two log records, then hard state"
+    );
+    assert_eq!(
+        node.hard_state_store.current().commit_index,
+        LogIndex(PROPOSALS + 1)
+    );
+    let applied: Vec<_> = outputs
+        .iter()
+        .filter_map(|output| match output {
+            RaftOutput::Apply { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        applied,
+        (2..=PROPOSALS + 1).map(LogIndex).collect::<Vec<_>>()
+    );
+    drop(outputs);
+
+    let next = LogIndex(PROPOSALS + 2);
+    let outputs = node
+        .step(RaftInput::ClientProposal {
+            payload: b"small".to_vec(),
+        })
+        .unwrap();
+    assert!(outputs
+        .iter()
+        .any(|output| matches!(output, RaftOutput::Apply { index, .. } if *index == next)));
+    drop(node);
+
+    let (hard, log, snapshots) = WalRaftNodeStores::open(dir.path()).unwrap().into_parts();
+    let (recovered, replay) = DurableRaftNode::recover_with_storage_and_snapshot_store(
+        raft_config(1, &[]),
+        hard,
+        log,
+        snapshots,
+    )
+    .unwrap()
+    .into_parts();
+    assert_eq!(recovered.commit_index(), next);
+    assert!(replay
+        .iter()
+        .any(|output| matches!(output, RaftOutput::Apply { index, .. } if *index == next)));
+}

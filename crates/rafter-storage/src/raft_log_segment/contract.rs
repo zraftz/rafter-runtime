@@ -42,7 +42,8 @@ use super::{RaftLogSegmentAppendError, RaftLogSegmentCompactError, RaftLogSegmen
 pub trait RaftLogSegment {
     /// Atomically publishes compatible log and hard-state mutations, if supported.
     ///
-    /// `None` means unsupported and guarantees that no mutation was attempted.
+    /// `None` means the backend cannot publish this batch as one atomic
+    /// operation and guarantees that no mutation was attempted.
     /// A successful receipt must already be recoverable and visible through both
     /// handles sharing `domain`; the caller must never treat submission as durability.
     ///

@@ -41,6 +41,9 @@ pub enum RaftRuntimeError {
     SnapshotWrite(RaftSnapshotStoreWriteError),
     /// A persisted incoming snapshot transfer cannot be resumed safely.
     PendingSnapshotTransferResume(PendingSnapshotTransferResumeError),
+    /// A batch includes more than one input that could install a snapshot.
+    /// The runtime refuses it before changing the kernel or durable state.
+    MultipleSnapshotCompletions,
     /// A local snapshot claims committed state beyond the commit index.
     SnapshotAheadOfCommit {
         /// Boundary claimed by the local snapshot.
@@ -147,7 +150,8 @@ impl Error for RaftRuntimeError {
             Self::SnapshotWrite(error) => Some(error),
             Self::PendingSnapshotTransferResume(error) => Some(error),
             Self::Poisoned { cause } => Some(cause),
-            Self::SnapshotAheadOfCommit { .. }
+            Self::MultipleSnapshotCompletions
+            | Self::SnapshotAheadOfCommit { .. }
             | Self::SnapshotAheadOfApplied { .. }
             | Self::SnapshotBelowInstalledBoundary { .. }
             | Self::SnapshotRefusedByKernel { .. }

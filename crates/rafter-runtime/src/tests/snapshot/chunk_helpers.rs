@@ -54,21 +54,37 @@ where
     S: RaftSnapshotStore + SnapshotChunkSource,
 {
     follower
-        .step(RaftInput::Message {
-            from: RaftNodeId(2),
-            message: Message::InstallSnapshotChunk(rafter::InstallSnapshotChunk {
-                term,
-                leader_id: RaftNodeId(2),
-                transfer_id,
-                metadata: snapshot.metadata.clone(),
-                total_payload_len: snapshot.application_payload.len() as u64,
-                application_payload_crc32: rafter_storage::crc32(&snapshot.application_payload),
-                offset: offset as u64,
-                chunk: snapshot.application_payload[offset..end].to_vec(),
-                done: end == snapshot.application_payload.len(),
-            }),
-        })
+        .step(snapshot_chunk_input(
+            snapshot,
+            transfer_id,
+            term,
+            offset,
+            end,
+        ))
         .expect("snapshot chunk persists before response")
+}
+
+pub(crate) fn snapshot_chunk_input(
+    snapshot: &PersistedRaftSnapshot,
+    transfer_id: rafter::SnapshotTransferId,
+    term: Term,
+    offset: usize,
+    end: usize,
+) -> RaftInput {
+    RaftInput::Message {
+        from: RaftNodeId(2),
+        message: Message::InstallSnapshotChunk(rafter::InstallSnapshotChunk {
+            term,
+            leader_id: RaftNodeId(2),
+            transfer_id,
+            metadata: snapshot.metadata.clone(),
+            total_payload_len: snapshot.application_payload.len() as u64,
+            application_payload_crc32: rafter_storage::crc32(&snapshot.application_payload),
+            offset: offset as u64,
+            chunk: snapshot.application_payload[offset..end].to_vec(),
+            done: end == snapshot.application_payload.len(),
+        }),
+    }
 }
 
 pub(crate) fn assert_partial_snapshot_transfer(

@@ -218,6 +218,47 @@ impl State {
         Ok(self.receipt())
     }
 
+    /// Persists an append-only suffix in records that each fit the WAL.
+    /// The caller fences hard-state publication and output release after all
+    /// records complete. A failure may leave an uncommitted durable prefix.
+    pub(super) fn append_records(
+        &mut self,
+        entries: Vec<PersistedRaftLogEntry>,
+    ) -> Result<(), Error> {
+        if self.poisoned {
+            return Err(Error::StoreRequiresReopen);
+        }
+        let prefix = codec::record_prefix_bytes(false);
+        if entries
+            .iter()
+            .any(|entry| codec::framed_entry_bytes(&entry.kind) > codec::MAX_BODY - prefix)
+        {
+            return Err(Error::InvalidBatch(
+                "one entry exceeds the WAL record limit",
+            ));
+        }
+
+        let record = |entries| Record {
+            operation: 0,
+            compact: None,
+            truncate: None,
+            hard: None,
+            entries,
+        };
+        let mut chunk = Vec::new();
+        let mut bytes = prefix;
+        for entry in entries {
+            let size = codec::framed_entry_bytes(&entry.kind);
+            if bytes + size > codec::MAX_BODY {
+                self.publish(record(std::mem::take(&mut chunk)))?;
+                bytes = prefix;
+            }
+            chunk.push(entry);
+            bytes += size;
+        }
+        self.publish(record(chunk)).map(|_| ())
+    }
+
     pub(super) fn reclaim(&mut self) -> Result<(), reclamation::Failure> {
         let _reclamation = Timer::start(Stage::WalReclamation);
         self.poisoned = true;

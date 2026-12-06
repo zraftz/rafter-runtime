@@ -1,7 +1,8 @@
 //! Split legacy trait handles retain one shared atomic WAL coordinator.
 use super::{
-    codec::Record, state::Shared, DurableReceipt, PersistenceDomain, RaftPersistenceBatch,
-    RaftPersistenceBatchError as Error,
+    codec::{self, Record},
+    state::Shared,
+    DurableReceipt, PersistenceDomain, RaftPersistenceBatch, RaftPersistenceBatchError as Error,
 };
 use crate::{
     BorrowedPersistedRaftLogEntry, PersistedRaftLogEntry, RaftHardState, RaftHardStateStore,
@@ -72,6 +73,37 @@ impl WalRaftLogSegment {
             .syncs
     }
 }
+impl WalRaftLogSegment {
+    fn append_owned_entries(
+        &mut self,
+        entries: Vec<PersistedRaftLogEntry>,
+    ) -> Result<(), RaftLogSegmentAppendError> {
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| RaftLogSegmentAppendError::StoreRequiresReopen)?;
+        let mut expected = state.next_index();
+        for entry in &entries {
+            if entry.index.0 == u64::MAX {
+                return Err(RaftLogSegmentAppendError::IndexAtMaximum);
+            }
+            if entry.index != expected {
+                return Err(RaftLogSegmentAppendError::NonContiguous {
+                    expected,
+                    actual: entry.index,
+                });
+            }
+            expected = expected.next();
+        }
+        state.append_records(entries).map_err(|error| match error {
+            Error::StoreRequiresReopen => RaftLogSegmentAppendError::StoreRequiresReopen,
+            other => RaftLogSegmentAppendError::Io {
+                operation: "append shared WAL log",
+                source: io::Error::other(other).into(),
+            },
+        })
+    }
+}
 impl RaftLogSegment for WalRaftLogSegment {
     fn persist_batch(
         &mut self,
@@ -87,53 +119,30 @@ impl RaftLogSegment for WalRaftLogSegment {
             .iter()
             .map(|entry| PersistedRaftLogEntry::from(*entry))
             .collect();
-        state
-            .publish(Record {
-                operation: 0,
-                compact: None,
-                truncate: batch.truncate_from,
-                hard: batch.hard_state,
-                entries,
-            })
-            .map(Some)
+        let record = Record {
+            operation: 0,
+            compact: None,
+            truncate: batch.truncate_from,
+            hard: batch.hard_state,
+            entries,
+        };
+        if !codec::fits_record(&record) {
+            if state.poisoned {
+                return Err(Error::StoreRequiresReopen);
+            }
+            state.validate(&record)?;
+            // The runtime can use separate, bounded log records and publish
+            // its hard-state fence afterward. Keep atomic receipts restricted
+            // to single records and leave the coordinator untouched here.
+            return Ok(None);
+        }
+        state.publish(record).map(Some)
     }
     fn append_entries(
         &mut self,
         entries: &[PersistedRaftLogEntry],
     ) -> Result<(), RaftLogSegmentAppendError> {
-        let mut state = self
-            .0
-            .lock()
-            .map_err(|_| RaftLogSegmentAppendError::StoreRequiresReopen)?;
-        let mut expected = state.next_index();
-        for entry in entries {
-            if entry.index.0 == u64::MAX {
-                return Err(RaftLogSegmentAppendError::IndexAtMaximum);
-            }
-            if entry.index != expected {
-                return Err(RaftLogSegmentAppendError::NonContiguous {
-                    expected,
-                    actual: entry.index,
-                });
-            }
-            expected = expected.next();
-        }
-        state
-            .publish(Record {
-                operation: 0,
-                compact: None,
-                truncate: None,
-                hard: None,
-                entries: entries.to_vec(),
-            })
-            .map(|_| ())
-            .map_err(|error| match error {
-                Error::StoreRequiresReopen => RaftLogSegmentAppendError::StoreRequiresReopen,
-                other => RaftLogSegmentAppendError::Io {
-                    operation: "append shared WAL log",
-                    source: io::Error::other(other).into(),
-                },
-            })
+        self.append_owned_entries(entries.to_vec())
     }
     fn append_entries_borrowed<'a, I>(
         &mut self,
@@ -142,11 +151,11 @@ impl RaftLogSegment for WalRaftLogSegment {
     where
         I: IntoIterator<Item = BorrowedPersistedRaftLogEntry<'a>>,
     {
-        self.append_entries(
-            &entries
+        self.append_owned_entries(
+            entries
                 .into_iter()
                 .map(PersistedRaftLogEntry::from)
-                .collect::<Vec<_>>(),
+                .collect(),
         )
     }
     fn truncate_suffix(&mut self, from: LogIndex) -> Result<(), RaftLogSegmentTruncateError> {
