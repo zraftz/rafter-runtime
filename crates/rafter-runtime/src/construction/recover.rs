@@ -52,7 +52,9 @@ impl<H: RaftHardStateStore, L: RaftLogSegment, S: RaftSnapshotStore> DurableRaft
     /// use rafter_runtime::DurableRaftNode;
     /// use rafter_storage::InMemoryRaftHardStateStore;
     ///
-    /// let config = NodeConfig::new(NodeId(1), Vec::new(), 3).expect("valid raft config");
+    /// let config = NodeConfig::new(NodeId(1), Vec::new(), 3)
+    ///     .expect("valid raft config")
+    ///     .with_election_jitter_ticks(0);
     /// let mut node = DurableRaftNode::new(config.clone(), InMemoryRaftHardStateStore::new())
     ///     .expect("a fresh in-memory node opens");
     /// for _ in 0..3 {

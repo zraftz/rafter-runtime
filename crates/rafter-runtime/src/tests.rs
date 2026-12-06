@@ -88,7 +88,8 @@ fn durable_node<H: RaftHardStateStore>(
             peers.iter().copied().map(RaftNodeId).collect(),
             1,
         )
-        .expect("test Raft node config is valid"),
+        .expect("test Raft node config is valid")
+        .with_election_jitter_ticks(0),
         hard_state_store,
     )
     .expect("node hydrates")
@@ -111,6 +112,7 @@ fn raft_config(id: u64, peers: &[u64]) -> RaftNodeConfig {
         1,
     )
     .expect("test Raft node config is valid")
+    .with_election_jitter_ticks(0)
 }
 
 fn learner_configuration_entry(config_id: ConfigurationId) -> ConfigurationEntry {

@@ -20,7 +20,9 @@
 //! use rafter_runtime::DurableRaftNode;
 //! use rafter_storage::{InMemoryRaftHardStateStore, RaftHardStateStore, RaftLogSegment};
 //!
-//! let config = NodeConfig::new(NodeId(1), Vec::new(), 3).expect("valid raft config");
+//! let config = NodeConfig::new(NodeId(1), Vec::new(), 3)
+//!     .expect("valid raft config")
+//!     .with_election_jitter_ticks(0);
 //! let mut node = DurableRaftNode::new(config, InMemoryRaftHardStateStore::new())
 //!     .expect("a fresh in-memory node opens");
 //!

@@ -43,7 +43,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 [[package]]
 name = "rafter"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zraftz/rafter.git?rev=cbd84f3c1cb1033f05522ce9036eb699c356e11e#cbd84f3c1cb1033f05522ce9036eb699c356e11e"
+source = "git+https://github.com/zraftz/rafter.git?rev=874846e6673cf5f4c2f46e1d7b3aa16bd310766a#874846e6673cf5f4c2f46e1d7b3aa16bd310766a"
 
 [[package]]
 name = "rafter-crc32"

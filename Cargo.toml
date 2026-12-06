@@ -10,10 +10,11 @@ resolver = "2"
 [workspace.package]
 edition = "2021"
 license = "Apache-2.0"
+repository = "https://github.com/zraftz/rafter-runtime"
 rust-version = "1.88"
 
 [workspace.dependencies]
-rafter = { git = "https://github.com/zraftz/rafter.git", rev = "cbd84f3c1cb1033f05522ce9036eb699c356e11e" }
+rafter = { git = "https://github.com/zraftz/rafter.git", rev = "874846e6673cf5f4c2f46e1d7b3aa16bd310766a", version = "=0.0.2-alpha.1" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -15,4 +15,4 @@ embedding owns networking, application state, and application durability.
 | [`rafter-storage`](crates/rafter-storage) | Hard-state, log, and snapshot stores |
 | [`rafter-crc32`](crates/rafter-crc32) | CRC-32 checksums |
 
-[Apache-2.0 license](LICENSE)
+[Embedding guide and persistent example](docs/embedding.md) · [Release checklist](RELEASE.md) · [Apache-2.0 license](LICENSE)

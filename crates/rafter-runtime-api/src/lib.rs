@@ -110,7 +110,7 @@
 //! # impl Error for MediumFailure {}
 //! #
 //! let config = NodeConfig::new(NodeId(1), vec![NodeId(2), NodeId(3)], 3)
-//!     .expect("valid raft config");
+//!     .expect("valid raft config").with_election_jitter_ticks(0);
 //! let mut runtime = RecordingRuntime {
 //!     node: Node::new(config),
 //!     written: Vec::new(),
