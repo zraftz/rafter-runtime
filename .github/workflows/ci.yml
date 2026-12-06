@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.88.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchains
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal --component rustfmt --component clippy
+          rustup toolchain install 1.97.1 --profile minimal
+      - name: Install repository checks
+        run: |
+          cargo +1.97.1 install zrail --version 0.0.3-rc.8 --locked
+          cargo +1.97.1 install zcheck --version 0.0.1 --locked
+      - run: cargo fetch --locked
+      - run: zcheck run check
