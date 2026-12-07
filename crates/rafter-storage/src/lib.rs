@@ -52,10 +52,10 @@
 //! # Format Compatibility
 //!
 //! Current writers emit version 1 hard-state, log-entry, snapshot, and pending
-//! snapshot-transfer manifest envelopes. Earlier internal draft layouts are
-//! intentionally unsupported before the first public compatibility promise.
-//! Unknown versions return typed errors rather than being interpreted as older
-//! meanings.
+//! snapshot-transfer manifest envelopes. [`FileRaftNodeStores`] documents the
+//! directory's minimum storage format declaration. Its recovering opener
+//! rejects incompatible data in the retained log and selected snapshots
+//! before repairing the log.
 //! # Integrity Model
 //! Storage checksums are CRC32 corruption checks. They are useful for torn
 //! writes, partial files, stale manifests, and accidental media corruption in

@@ -12,7 +12,6 @@ use std::{
 
 use crate::{
     durable_fs::ParentDirectorySyncBatch,
-    file_store_ownership::{acquire_file_store_ownership, AcquireFileStoreOwnershipError},
     raft_hard_state_store::{
         FileRaftHardStateStore, OpenRaftHardStateStoreError, RaftHardStateStore,
     },
@@ -21,6 +20,10 @@ use crate::{
     StorageIoError,
 };
 
+mod compatibility;
+
+pub(crate) use compatibility::acquire_compatible_file_store_ownership;
+
 /// File-backed store bundle for one Raft replica.
 ///
 /// The bundle owns the standard durable hard-state, log, and snapshot stores
@@ -28,6 +31,17 @@ use crate::{
 /// [`FileRaftNodeStores::into_parts`]. Opening the bundle acquires exclusive
 /// cooperating-process ownership of the directory before any store can repair
 /// or publish bytes.
+///
+/// # Format compatibility
+///
+/// The optional reserved file `required-storage-format` contains a
+/// canonical ASCII decimal version followed by one newline. These readers
+/// accept `1\n`. An absent file declares v1. Current writers preserve the
+/// declaration. Both file-backed node-store openers check it before taking
+/// ownership and again under the directory lock. Future writers must hold
+/// that ownership and make the higher requirement durable before publishing
+/// incompatible files.
+///
 ///
 /// The example is `no_run` because opening the bundle takes that ownership lock
 /// on a real replica directory and replays whatever bytes it finds there; a
@@ -123,7 +137,8 @@ impl FileRaftNodeStores {
     ///
     /// Exclusive directory ownership is acquired before any repair. Hard state
     /// then supplies the durable commit floor, and log open remains fail-loud
-    /// for corruption at or below that floor.
+    /// for corruption at or below that floor. Unsupported formats in the
+    /// retained log or selected snapshots are refused before any tail repair.
     ///
     /// # Errors
     ///
@@ -152,7 +167,7 @@ impl FileRaftNodeStores {
             });
         }
 
-        let ownership = acquire_file_store_ownership(&directory).map_err(ownership_error)?;
+        let ownership = acquire_compatible_file_store_ownership(&directory)?;
         let mut sync_batch = ParentDirectorySyncBatch::new();
         let mut hard_state = FileRaftHardStateStore::open_with_parent_sync_batch(
             &directory.join("hard-state"),
@@ -160,30 +175,29 @@ impl FileRaftNodeStores {
         )
         .map_err(OpenFileRaftNodeStoresError::HardState)?;
 
-        let log_path = directory.join("log");
-        let mut log_segment = match log_open_mode {
-            LogOpenMode::Strict => {
-                FileRaftLogSegment::open_with_parent_sync_batch(log_path, &mut sync_batch)
-            }
+        let commit_floor = match log_open_mode {
+            LogOpenMode::Strict => None,
             LogOpenMode::RepairUncommittedTail => {
                 // Tail repair interprets hard state as a durable commit floor.
                 sync_batch
                     .flush()
                     .map_err(|error| sync_error(&directory, error))?;
-                let commit_index = hard_state.current().commit_index;
-                FileRaftLogSegment::open_with_parent_sync_batch_repairing_uncommitted_tail(
-                    log_path,
-                    &mut sync_batch,
-                    commit_index,
-                )
+                Some(hard_state.current().commit_index)
             }
-        }
-        .map_err(OpenFileRaftNodeStoresError::Log)?;
+        };
+        let prepared_log = FileRaftLogSegment::prepare_open(directory.join("log"), commit_floor)
+            .map_err(OpenFileRaftNodeStoresError::Log)?;
+
+        // Opening snapshots may discard obsolete staging. Classify the log
+        // first, then check snapshots before creating or repairing the log.
         let mut snapshot_store = FileRaftSnapshotStore::open_with_parent_sync_batch(
             directory.join("snapshots"),
             &mut sync_batch,
         )
         .map_err(OpenFileRaftNodeStoresError::Snapshot)?;
+        let mut log_segment = prepared_log
+            .finish_with_parent_sync_batch(&mut sync_batch)
+            .map_err(OpenFileRaftNodeStoresError::Log)?;
 
         sync_batch
             .flush()
@@ -222,25 +236,6 @@ impl FileRaftNodeStores {
 enum LogOpenMode {
     Strict,
     RepairUncommittedTail,
-}
-
-pub(crate) fn ownership_error(
-    error: AcquireFileStoreOwnershipError,
-) -> OpenFileRaftNodeStoresError {
-    match error {
-        AcquireFileStoreOwnershipError::AlreadyHeld { directory } => {
-            OpenFileRaftNodeStoresError::AlreadyOpen { directory }
-        }
-        AcquireFileStoreOwnershipError::Io {
-            operation,
-            path,
-            source,
-        } => OpenFileRaftNodeStoresError::Io {
-            operation,
-            path,
-            source,
-        },
-    }
 }
 
 pub(crate) fn io_error(
@@ -298,3 +293,7 @@ impl Error for OpenFileRaftNodeStoresError {
 #[cfg(test)]
 #[path = "file_node_stores_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "file_node_stores/compatibility_test.rs"]
+mod compatibility_test;

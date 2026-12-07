@@ -1,6 +1,6 @@
 //! Standard node-store layout and commit-floor repair scenarios.
 
-use super::*;
+use super::{compatibility::REQUIRED_STORAGE_FORMAT_FILE, *};
 use crate::{
     file_store_ownership::{acquire_file_store_ownership, FILE_STORE_OWNERSHIP_LOCK_NAME},
     PersistedRaftLogEntry, RaftHardState, RaftHardStateStore, RaftLogSegment, RaftSnapshotStore,
@@ -26,6 +26,7 @@ fn file_raft_node_stores_open_standard_layout() {
     assert_eq!(log_segment.next_index(), rafter::LogIndex(1));
     assert!(snapshot_store.current_snapshot().is_none());
     assert!(directory.join(FILE_STORE_OWNERSHIP_LOCK_NAME).is_file());
+    assert!(!directory.join(REQUIRED_STORAGE_FORMAT_FILE).exists());
     assert!(directory.join("log").is_file());
     assert!(directory.join("snapshots").is_dir());
 
@@ -206,7 +207,7 @@ fn repairing_open_checks_ownership_before_truncating_an_uncommitted_tail() {
     fs::remove_dir_all(directory).expect("test directory removes");
 }
 
-fn test_directory(name: &str) -> PathBuf {
+pub(super) fn test_directory(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "rafter-storage-node-stores-{name}-{}-{}",
         std::process::id(),
