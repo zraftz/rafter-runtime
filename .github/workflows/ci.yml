@@ -30,4 +30,16 @@ jobs:
         run: cargo fetch --locked
       - name: Build workspace
         run: cargo build --locked --workspace
-      - run: zcheck run check
+      - name: Run repository checks
+        id: zcheck
+        run: |
+          evidence_dir=$(mktemp -d "$RUNNER_TEMP/zcheck.XXXXXXXX")
+          printf 'evidence_dir=%s\n' "$evidence_dir" >> "$GITHUB_OUTPUT"
+          zcheck run check --format github --logs-dir "$evidence_dir/logs" --receipt "$evidence_dir/receipt.json"
+      - name: Upload zcheck evidence
+        if: ${{ always() && steps.zcheck.outputs.evidence_dir != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zcheck-${{ github.run_attempt }}
+          path: ${{ steps.zcheck.outputs.evidence_dir }}
+          if-no-files-found: warn
