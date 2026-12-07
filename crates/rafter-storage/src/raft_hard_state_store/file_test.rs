@@ -1,5 +1,6 @@
 //! File publication, reopen, corruption, and post-I/O health scenarios.
 
+use rafter_invariant_test::oracle_assert_eq;
 use std::fs;
 
 use crate::{encode_raft_hard_state, DecodeRaftHardStateError, RaftHardState};
@@ -57,7 +58,7 @@ fn file_store_reopens_latest_written_hard_state() {
 
     let reopened = FileRaftHardStateStore::open(&path).expect("store reopens");
 
-    assert_eq!(reopened.current(), hard_state(2, Some(8)));
+    oracle_assert_eq!(reopened.current(), hard_state(2, Some(8)));
     remove_test_file(path);
 }
 

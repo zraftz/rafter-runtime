@@ -2,12 +2,12 @@
 schema = 3
 semantics = 6
 producer = "0.0.3-rc.8"
-contract_sha256 = "6cc1f898dc59988dc42034b118faf84629a4a429a7538ff80311f3712ab28b44"
+contract_sha256 = "b76d6e846f747c00a82bb0266fbde609767fc3a03c657217e08e38553e373d60"
 
 [analysis]
-inventory_sha256 = "ef6e1a27a7cada89d45ebb20c97bacd16e350a58b4660d36db4ca59fe518ae9e"
+inventory_sha256 = "0b7486b574cfa26817b92f06e00ca3b5ebec0a6c9197a3cbb2670735a351ff39"
 exclusions_sha256 = "558ec057ec16458b06b14492225f2c7fc82945aacba1d6ebd42f6bd7290a43d9"
-cargo_lock_sha256 = "af0780fc6a4f7793e34c602975eda29a4c308ac215a2cf186546cf5319975453"
+cargo_lock_sha256 = "1e5ed448b0a511c10e9a5d431b1a1106384e3c2a5b47d9eb18b455dd76e6c060"
 cargo_features_sha256 = "6858afcf88b979ef194d033aa24d4297357a331387ca247c518933ee8a4f4d92"
 feature_worlds_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 feature_worlds = 0
@@ -16,15 +16,15 @@ targets = 14
 physical_rust_files = 221
 base_source_contexts = 338
 derived_source_contexts = 0
-source_facts = 81246
-projection_queries = 233748
+source_facts = 82656
+projection_queries = 232490
 projected_facts = 18
 unresolved_bindings = 0
 analyzer_semantics = 6
 
 [[analysis.contract_source]]
 path = "zrail.toml"
-sha256 = "3f2a1c633a8d099c6a9ed392c71d231cdda94e60070321a03bebf79cba0a7247"
+sha256 = "e3ab88c4c5374c889e468a4816b4d044f275d778a691fe0192ae49df7ce95cce"
 
 [[package]]
 name = "rafter-crc32"
@@ -46,6 +46,20 @@ default_features = true
 kind = "git"
 repository = "https://github.com/zraftz/rafter.git"
 rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0"
+
+[[package.dependency]]
+alias = "rafter-invariant-test"
+name = "rafter-invariant-test"
+crate_root = "rafter_invariant_test"
+kind = "development"
+scope = "external"
+optional = false
+default_features = true
+
+[package.dependency.source]
+kind = "git"
+repository = "https://github.com/zraftz/rafter-qualification.git"
+rev = "1cec9edb4272bb49aeb7401aa2640576606754ee"
 
 [[package.dependency]]
 alias = "rafter-runtime-api"
@@ -133,6 +147,32 @@ default_features = true
 kind = "workspace-member"
 directory = "crates/rafter-crc32"
 
+[[package.dependency]]
+alias = "rafter-invariant-test"
+name = "rafter-invariant-test"
+crate_root = "rafter_invariant_test"
+kind = "development"
+scope = "external"
+optional = false
+default_features = true
+
+[package.dependency.source]
+kind = "git"
+repository = "https://github.com/zraftz/rafter-qualification.git"
+rev = "1cec9edb4272bb49aeb7401aa2640576606754ee"
+
+[[macro_source]]
+allowance = "rafter_invariant_test::oracle_assert"
+package = "rafter-invariant-test"
+version = "0.0.1"
+source = "git+https://github.com/zraftz/rafter-qualification.git?rev=1cec9edb4272bb49aeb7401aa2640576606754ee#1cec9edb4272bb49aeb7401aa2640576606754ee"
+
+[[macro_source]]
+allowance = "rafter_invariant_test::oracle_assert_eq"
+package = "rafter-invariant-test"
+version = "0.0.1"
+source = "git+https://github.com/zraftz/rafter-qualification.git?rev=1cec9edb4272bb49aeb7401aa2640576606754ee#1cec9edb4272bb49aeb7401aa2640576606754ee"
+
 [[ratchet]]
 rule = "rust.file-size"
 target = "crates/rafter-runtime-api/src/lib.rs"
@@ -141,7 +181,7 @@ value = 154
 [[ratchet]]
 rule = "rust.file-size"
 target = "crates/rafter-runtime/src/tests/recovery.rs"
-value = 624
+value = 625
 
 [[ratchet]]
 rule = "rust.file-size"
@@ -151,12 +191,12 @@ value = 135
 [[ratchet]]
 rule = "rust.file-size"
 target = "crates/rafter-storage/src/raft_snapshot_store/pending_transfer_test.rs"
-value = 476
+value = 477
 
 [[ratchet]]
 rule = "rust.file-size"
 target = "crates/rafter-storage/src/raft_snapshot_store_test.rs"
-value = 412
+value = 413
 
 [[ratchet]]
 rule = "rust.file-size"

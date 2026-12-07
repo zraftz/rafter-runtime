@@ -6,6 +6,7 @@
 //! suffix under the boundary must be gone, not merely hidden.
 
 use super::*;
+use rafter_invariant_test::{oracle_assert, oracle_assert_eq};
 use std::path::Path;
 
 use crate::tests::file_backed_fixture::TestDirectory;
@@ -226,14 +227,14 @@ fn file_backed_snapshot_install_discards_covered_divergent_suffix_across_reopen(
     ];
 
     let mut follower = file_backed_follower_with_log(directory.path(), &divergent_log);
-    assert_eq!(follower.log_segment.replay_entries(), divergent_log);
+    oracle_assert_eq!(follower.log_segment.replay_entries(), divergent_log);
 
     let first_outputs =
         install_snapshot_chunk_at_term(&mut follower, &snapshot, transfer_id, Term(5), 0, split_at);
-    assert!(first_outputs
+    oracle_assert!(first_outputs
         .iter()
         .all(|output| !matches!(output, RaftOutput::ApplySnapshot { .. })));
-    assert_eq!(
+    oracle_assert_eq!(
         follower
             .snapshot_transfer_status()
             .follower
@@ -244,8 +245,8 @@ fn file_backed_snapshot_install_discards_covered_divergent_suffix_across_reopen(
     drop(follower);
 
     let mut resumed = reopen_file_backed_follower(directory.path());
-    assert_eq!(resumed.log_segment.replay_entries(), divergent_log);
-    assert_eq!(
+    oracle_assert_eq!(resumed.log_segment.replay_entries(), divergent_log);
+    oracle_assert_eq!(
         resumed
             .snapshot_transfer_status()
             .follower
@@ -262,23 +263,23 @@ fn file_backed_snapshot_install_discards_covered_divergent_suffix_across_reopen(
         split_at,
         payload.len(),
     );
-    assert!(final_outputs.iter().any(
+    oracle_assert!(final_outputs.iter().any(
         |output| matches!(output, RaftOutput::ApplySnapshot { snapshot } if snapshot == &descriptor)
     ));
-    assert_eq!(resumed.snapshot_index(), LogIndex(3));
-    assert_eq!(resumed.commit_index(), LogIndex(3));
-    assert_eq!(resumed.log_segment.compacted_through(), LogIndex(3));
-    assert_eq!(resumed.log_segment.replay_entries(), Vec::new());
+    oracle_assert_eq!(resumed.snapshot_index(), LogIndex(3));
+    oracle_assert_eq!(resumed.commit_index(), LogIndex(3));
+    oracle_assert_eq!(resumed.log_segment.compacted_through(), LogIndex(3));
+    oracle_assert_eq!(resumed.log_segment.replay_entries(), Vec::new());
     drop(resumed);
 
     let (hard_state_store, log_segment, snapshot_store) =
         FileRaftNodeStores::open(directory.path())
             .expect("installed file-backed snapshot reopens")
             .into_parts();
-    assert_eq!(log_segment.compacted_through(), LogIndex(3));
-    assert_eq!(log_segment.replay_entries(), Vec::new());
-    assert_eq!(snapshot_store.current_snapshot(), Some(descriptor));
-    assert_eq!(snapshot_store.current_pending_snapshot_transfer(), None);
+    oracle_assert_eq!(log_segment.compacted_through(), LogIndex(3));
+    oracle_assert_eq!(log_segment.replay_entries(), Vec::new());
+    oracle_assert_eq!(snapshot_store.current_snapshot(), Some(descriptor));
+    oracle_assert_eq!(snapshot_store.current_pending_snapshot_transfer(), None);
 
     let reopened = DurableRaftNode::with_storage_and_snapshot_store(
         raft_config(3, &[2]),
@@ -287,7 +288,7 @@ fn file_backed_snapshot_install_discards_covered_divergent_suffix_across_reopen(
         snapshot_store,
     )
     .expect("installed file-backed follower hydrates again");
-    assert_eq!(reopened.snapshot_index(), LogIndex(3));
-    assert_eq!(reopened.last_log_index(), LogIndex(3));
-    assert_eq!(reopened.log_entries_from(LogIndex(1)), Vec::new());
+    oracle_assert_eq!(reopened.snapshot_index(), LogIndex(3));
+    oracle_assert_eq!(reopened.last_log_index(), LogIndex(3));
+    oracle_assert_eq!(reopened.log_entries_from(LogIndex(1)), Vec::new());
 }

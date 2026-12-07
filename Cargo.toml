@@ -14,6 +14,7 @@ repository = "https://github.com/zraftz/rafter-runtime"
 rust-version = "1.88"
 
 [workspace.dependencies]
+rafter-invariant-test = { git = "https://github.com/zraftz/rafter-qualification.git", rev = "1cec9edb4272bb49aeb7401aa2640576606754ee" }
 rafter = { git = "https://github.com/zraftz/rafter.git", rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0" }
 
 [workspace.lints.rust]

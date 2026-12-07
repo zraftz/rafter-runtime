@@ -24,6 +24,15 @@ kind = "git"
 repository = "https://github.com/zraftz/rafter.git"
 rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0"
 
+[[dependencies.crate_root]]
+package = "rafter-invariant-test"
+root = "rafter_invariant_test"
+reason = "Kernel test fixtures use the published qualification toolkit's canonical crate root."
+[dependencies.crate_root.source]
+kind = "git"
+repository = "https://github.com/zraftz/rafter-qualification.git"
+rev = "1cec9edb4272bb49aeb7401aa2640576606754ee"
+
 [source.rust]
 module_docs = "required"
 facades = "declarative"
@@ -282,3 +291,27 @@ reason = "Pre-adoption scenario-suite size held as shrink-only debt; split by sc
 rule = "rust.file-size"
 target = "crates/rafter-storage/tests/log_boundary_bounds.rs"
 reason = "Pre-adoption scenario-suite size held as shrink-only debt; split by scenario toward the 400-line target."
+
+
+[[source.rust.macros.allow]]
+name = "rafter_invariant_test::oracle_assert"
+inputs = "opaque"
+field_mutation = "none"
+reason = "Records a source-bound oracle observation and checks an ordinary assertion."
+[source.rust.macros.allow.source]
+kind = "cargo-lock"
+package = "rafter-invariant-test"
+version = "0.0.1"
+source = "git+https://github.com/zraftz/rafter-qualification.git?rev=1cec9edb4272bb49aeb7401aa2640576606754ee#1cec9edb4272bb49aeb7401aa2640576606754ee"
+
+
+[[source.rust.macros.allow]]
+name = "rafter_invariant_test::oracle_assert_eq"
+inputs = "opaque"
+field_mutation = "none"
+reason = "Records a source-bound oracle observation and checks equality."
+[source.rust.macros.allow.source]
+kind = "cargo-lock"
+package = "rafter-invariant-test"
+version = "0.0.1"
+source = "git+https://github.com/zraftz/rafter-qualification.git?rev=1cec9edb4272bb49aeb7401aa2640576606754ee#1cec9edb4272bb49aeb7401aa2640576606754ee"

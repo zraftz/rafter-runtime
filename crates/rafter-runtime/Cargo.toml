@@ -14,5 +14,8 @@ rafter.workspace = true
 rafter-runtime-api = { path = "../rafter-runtime-api" }
 rafter-storage = { path = "../rafter-storage" }
 
+[dev-dependencies]
+rafter-invariant-test.workspace = true
+
 [lints]
 workspace = true
