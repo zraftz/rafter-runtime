@@ -1,0 +1,24 @@
+[package]
+name = "rafter-runtime-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rafter-crc32 = { path = "../crates/rafter-crc32" }
+rafter-storage = { path = "../crates/rafter-storage" }
+rafter = { git = "https://github.com/zraftz/rafter.git", rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0" }
+
+[[bin]]
+name = "storage_snapshot_decode"
+path = "fuzz_targets/storage_snapshot_decode.rs"
+test = false
+doc = false
+bench = false
+
+# Keep libFuzzer out of the production workspace.
+[workspace]
