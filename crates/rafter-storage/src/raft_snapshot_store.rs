@@ -15,6 +15,7 @@ mod manifest;
 mod open;
 mod open_report;
 mod pending_transfer;
+mod prepare;
 mod publish;
 mod source;
 mod state;
@@ -35,6 +36,7 @@ pub use open_report::{
 pub use pending_transfer::{
     DecodePendingSnapshotTransferError, PendingSnapshotTransferStagingStatus,
 };
+pub use prepare::{PreparedSnapshotFile, SnapshotFilePreparation};
 pub use state::FileRaftSnapshotStore;
 
 #[cfg(test)]

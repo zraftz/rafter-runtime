@@ -127,9 +127,9 @@ pub use raft_snapshot_codec::{
 pub use raft_snapshot_store::{
     DecodePendingSnapshotTransferError, FileRaftSnapshotStore, FileRaftSnapshotStoreOpenReport,
     InMemoryRaftSnapshotStore, OpenRaftSnapshotStoreError, OpenedFileRaftSnapshotStore,
-    PendingSnapshotTransferRecovery, PendingSnapshotTransferStagingStatus,
+    PendingSnapshotTransferRecovery, PendingSnapshotTransferStagingStatus, PreparedSnapshotFile,
     RaftSnapshotManifestDecodeError, RaftSnapshotManifestEncodeError, RaftSnapshotStore,
-    RaftSnapshotStoreWriteError, SnapshotFileIdentity, SnapshotFileInfo, SnapshotInventory,
-    SnapshotInventoryError, SnapshotPruneError, SnapshotPruneReport, SnapshotRetention,
-    SnapshotTemporaryFileInfo, SnapshotTemporaryFileKind,
+    RaftSnapshotStoreWriteError, SnapshotFileIdentity, SnapshotFileInfo, SnapshotFilePreparation,
+    SnapshotInventory, SnapshotInventoryError, SnapshotPruneError, SnapshotPruneReport,
+    SnapshotRetention, SnapshotTemporaryFileInfo, SnapshotTemporaryFileKind,
 };

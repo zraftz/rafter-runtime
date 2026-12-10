@@ -143,3 +143,94 @@ fn runtime_prunes_only_noncurrent_snapshot_history_and_reopens_from_current() {
         current
     );
 }
+
+#[test]
+fn prepared_snapshot_keeps_committed_suffix_across_reopen() {
+    let directory = TestDirectory::new("prepared-snapshot-suffix");
+    let mut runtime = open_node(&directory);
+    runtime.step(RaftInput::Tick).expect("elect single voter");
+    commit(&mut runtime, b"first", 2);
+    let candidate = raft_snapshot_for_writer(2, 1, 1, 1, b"application through two");
+    let descriptor = RaftSnapshot::from_payload(candidate.metadata, &candidate.application_payload);
+
+    assert!(runtime
+        .reserve_local_snapshot_file(descriptor.clone(), 1)
+        .unwrap()
+        .is_none());
+    let reservation = runtime
+        .reserve_local_snapshot_file(descriptor.clone(), 1024)
+        .expect("boundary validates")
+        .expect("preparation reserved");
+    assert!(runtime
+        .reserve_local_snapshot_file(descriptor, 1024)
+        .unwrap()
+        .is_none());
+
+    let worker = std::thread::spawn(move || reservation.prepare(&candidate.application_payload));
+    commit(&mut runtime, b"newer durable write", 3);
+    let prepared = worker.join().unwrap().expect("envelope synced");
+    assert!(runtime.snapshot_store().current_snapshot().is_none());
+    assert_eq!(runtime.log_segment.replay_entries().len(), 3);
+
+    let retired = runtime
+        .compact_log_with_prepared_snapshot_file(prepared)
+        .expect("candidate remains valid")
+        .expect("publication retires the prefix");
+    assert_eq!(retired.len(), 2);
+    drop(runtime);
+
+    let reopened = open_node(&directory);
+    assert_eq!(reopened.snapshot_index(), LogIndex(2));
+    assert_eq!(reopened.commit_index(), LogIndex(3));
+    let retained = reopened.log_segment.replay_entries();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].index, LogIndex(3));
+}
+
+#[test]
+fn prepared_snapshot_is_rejected_after_another_snapshot_is_installed() {
+    let directory = TestDirectory::new("prepared-snapshot-stale");
+    let mut runtime = open_node(&directory);
+    runtime.step(RaftInput::Tick).expect("elect single voter");
+    commit(&mut runtime, b"first", 2);
+    let candidate = raft_snapshot_for_writer(2, 1, 1, 1, b"obsolete candidate");
+    let descriptor = RaftSnapshot::from_payload(candidate.metadata, &candidate.application_payload);
+    let prepared = runtime
+        .reserve_local_snapshot_file(descriptor, 1024)
+        .unwrap()
+        .unwrap()
+        .prepare(&candidate.application_payload)
+        .unwrap();
+
+    let current = raft_snapshot_for_writer(2, 1, 1, 1, b"new authority");
+    runtime.compact_log_with_snapshot(current).unwrap();
+    let selected = runtime.snapshot_store().current_snapshot().unwrap();
+    assert!(runtime
+        .compact_log_with_prepared_snapshot_file(prepared)
+        .unwrap()
+        .is_none());
+    assert_eq!(runtime.snapshot_store().current_snapshot(), Some(selected));
+}
+
+#[test]
+fn prepared_file_holds_ownership_until_abandoned() {
+    let directory = TestDirectory::new("prepared-snapshot-ownership");
+    let mut runtime = open_node(&directory);
+    runtime.step(RaftInput::Tick).expect("elect single voter");
+    commit(&mut runtime, b"first", 2);
+    let candidate = raft_snapshot_for_writer(2, 1, 1, 1, b"unpublished");
+    let descriptor = RaftSnapshot::from_payload(candidate.metadata, &candidate.application_payload);
+    let prepared = runtime
+        .reserve_local_snapshot_file(descriptor, 1024)
+        .unwrap()
+        .unwrap()
+        .prepare(&candidate.application_payload)
+        .unwrap();
+
+    drop(runtime);
+    assert!(FileRaftNodeStores::open(directory.path()).is_err());
+    drop(prepared);
+    let reopened = open_node(&directory);
+    assert_eq!(reopened.snapshot_index(), LogIndex(0));
+    assert_eq!(reopened.commit_index(), LogIndex(2));
+}

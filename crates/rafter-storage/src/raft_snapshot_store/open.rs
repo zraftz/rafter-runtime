@@ -127,6 +127,7 @@ impl FileRaftSnapshotStore {
                 next_sequence,
                 health: FileStoreHealth::Healthy,
                 ownership: None,
+                local_preparation: std::sync::Arc::default(),
             },
             FileRaftSnapshotStoreOpenReport {
                 created_directory,

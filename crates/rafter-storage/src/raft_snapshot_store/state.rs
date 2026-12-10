@@ -4,7 +4,10 @@
 //! views. Opening, mutation, publication, and chunk I/O are implemented by
 //! sibling modules over this state.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, Arc},
+};
 
 use rafter::{PendingSnapshotTransfer, RaftSnapshot};
 
@@ -24,6 +27,7 @@ pub struct FileRaftSnapshotStore {
     pub(super) next_sequence: Option<u64>,
     pub(super) health: FileStoreHealth,
     pub(super) ownership: Option<SharedFileStoreOwnership>,
+    pub(super) local_preparation: Arc<AtomicBool>,
 }
 
 /// The store's view of the current snapshot: descriptor plus where the

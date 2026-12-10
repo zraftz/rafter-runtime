@@ -13,7 +13,8 @@ use rafter::{
 };
 use rafter_storage::{
     telemetry::{Stage, Timer},
-    PersistedRaftSnapshot, RaftHardStateStore, RaftLogSegment, RaftSnapshotStore,
+    FileRaftSnapshotStore, PersistedRaftSnapshot, PreparedSnapshotFile, RaftHardStateStore,
+    RaftLogSegment, RaftSnapshotStore, SnapshotFilePreparation,
 };
 
 use crate::{DurableRaftNode, RaftRuntimeError};
@@ -251,6 +252,84 @@ impl<H: RaftHardStateStore, L: RaftLogSegment, S: RaftSnapshotStore + SnapshotCh
             self.node.committed_configuration_state_at(snapshot_index),
             self.node.membership_at_index(snapshot_index),
         ));
+    }
+}
+
+impl<H: RaftHardStateStore, L: RaftLogSegment> DurableRaftNode<H, L, FileRaftSnapshotStore> {
+    /// Validates a local snapshot at capture and reserves file preparation.
+    ///
+    /// The returned reservation may prepare its file after the runtime
+    /// resumes ordinary processing. No authority changes at capture.
+    ///
+    /// # Errors
+    ///
+    /// Returns the usual local snapshot boundary or snapshot-store health errors.
+    pub fn reserve_local_snapshot_file(
+        &mut self,
+        mut snapshot: RaftSnapshot,
+        max_payload_bytes: u64,
+    ) -> Result<Option<SnapshotFilePreparation>, RaftRuntimeError> {
+        if let Some(cause) = &self.fatal_error {
+            return Err(RaftRuntimeError::Poisoned {
+                cause: cause.clone(),
+            });
+        }
+        self.fill_local_snapshot_membership(&mut snapshot.metadata);
+        drop(
+            self.node
+                .prepare_local_snapshot_install(snapshot.clone())
+                .map_err(local_snapshot_install_error)?,
+        );
+        self.snapshot_store
+            .reserve_snapshot_file_preparation(snapshot, max_payload_bytes)
+            .map_err(RaftRuntimeError::SnapshotWrite)
+    }
+
+    /// Revalidates and publishes a prepared snapshot before removing its log prefix.
+    ///
+    /// A completion whose store incarnation or installed snapshot changed is
+    /// stale and returns no retired entries. The kernel validates the index,
+    /// term, committed configuration and application progress a second time.
+    ///
+    /// # Errors
+    ///
+    /// Returns a boundary error or an ambiguous publication/compaction failure.
+    pub fn compact_log_with_prepared_snapshot_file(
+        &mut self,
+        snapshot: PreparedSnapshotFile,
+    ) -> Result<Option<RetiredLogEntries>, RaftRuntimeError> {
+        if let Some(cause) = &self.fatal_error {
+            return Err(RaftRuntimeError::Poisoned {
+                cause: cause.clone(),
+            });
+        }
+        if !self.snapshot_store.is_prepared_snapshot_current(&snapshot) {
+            return Ok(None);
+        }
+        let descriptor = snapshot.descriptor().clone();
+        let boundary = descriptor.metadata.last_included_index;
+        let prepared = {
+            let _prepare = Timer::start(Stage::SnapshotKernelPrepare);
+            self.node
+                .prepare_local_snapshot_install(descriptor)
+                .map_err(local_snapshot_install_error)?
+        };
+        let published = self.snapshot_store.publish_prepared_snapshot_file(snapshot);
+        match published {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(error) => {
+                drop(prepared);
+                return Err(self.poison(RaftRuntimeError::SnapshotWrite(error)));
+            }
+        }
+        if let Err(error) = self.log_segment.compact_prefix_through(boundary) {
+            drop(prepared);
+            return Err(self.poison(RaftRuntimeError::LogCompact(error)));
+        }
+        let _commit = Timer::start(Stage::SnapshotKernelCommit);
+        let (_, retired) = prepared.commit_with_retired_entries();
+        Ok(Some(retired))
     }
 }
 

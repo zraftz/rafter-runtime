@@ -50,7 +50,26 @@ impl FileRaftSnapshotStore {
             expected_payload_crc,
             &mut read_chunk,
         )?;
-        self.publish_snapshot_file(&temp_path, &snapshot_path)?;
+        self.commit_snapshot_file(
+            &temp_path,
+            &snapshot_path,
+            file_name,
+            sequence,
+            descriptor,
+            header.len() as u64,
+        )
+    }
+
+    pub(super) fn commit_snapshot_file(
+        &mut self,
+        temp_path: &Path,
+        snapshot_path: &Path,
+        file_name: String,
+        sequence: u64,
+        descriptor: &RaftSnapshot,
+        payload_offset: u64,
+    ) -> Result<(), RaftSnapshotStoreWriteError> {
+        self.publish_snapshot_file(temp_path, snapshot_path)?;
         self.publish_current_manifest(sequence, &file_name)?;
         self.next_sequence = sequence.checked_add(1);
 
@@ -58,7 +77,7 @@ impl FileRaftSnapshotStore {
         self.current = Some(CurrentSnapshot {
             file_name,
             descriptor: descriptor.clone(),
-            payload_offset: header.len() as u64,
+            payload_offset,
         });
         match self.clear_pending_snapshot_transfer() {
             Ok(()) => Ok(()),
@@ -85,67 +104,15 @@ impl FileRaftSnapshotStore {
                 return Err(self.io_failure("open raft snapshot temp file", temp_path, error));
             }
         };
-        measure(
-            Stage::SnapshotDataWrite,
-            || -> Result<(), RaftSnapshotStoreWriteError> {
-                let mut envelope_crc = RunningCrc32::new();
-                let mut payload_crc = RunningCrc32::new();
-                self.write_snapshot_temp_bytes(&mut file, temp_path, header)?;
-                envelope_crc.update(header);
-
-                let mut offset = 0u64;
-                while offset < payload_len {
-                    let len = stream_chunk_len(payload_len - offset, SNAPSHOT_STREAM_CHUNK_BYTES);
-                    let bytes = match read_chunk(offset, len) {
-                        Ok(bytes) => bytes,
-                        Err(error) => return Err(self.poison_if_io(error)),
-                    };
-                    self.write_snapshot_temp_bytes(&mut file, temp_path, bytes.as_ref())?;
-                    payload_crc.update(bytes.as_ref());
-                    envelope_crc.update(bytes.as_ref());
-                    offset += u64::from(len);
-                }
-
-                if let Some(expected) = expected_payload_crc {
-                    if payload_crc.value() != expected {
-                        return Err(
-                            RaftSnapshotStoreWriteError::SnapshotPayloadChecksumMismatch {
-                                expected,
-                                actual: payload_crc.value(),
-                            },
-                        );
-                    }
-                }
-
-                let payload_crc_bytes = payload_crc.value().to_be_bytes();
-                self.write_snapshot_temp_bytes(&mut file, temp_path, &payload_crc_bytes)?;
-                envelope_crc.update(&payload_crc_bytes);
-                self.write_snapshot_temp_bytes(
-                    &mut file,
-                    temp_path,
-                    &envelope_crc.value().to_be_bytes(),
-                )?;
-                Ok(())
-            },
-        )?;
-        measure(Stage::SnapshotDataSync, || file.sync_data())
-            .map_err(|error| self.io_failure("write raft snapshot temp file", temp_path, error))?;
-        #[cfg(test)]
-        crate::storage_failpoint_test::check(
-            crate::storage_failpoint_test::DurabilityPoint::SnapshotAfterTempSync,
+        write_snapshot_envelope(
+            &mut file,
+            temp_path,
+            header,
+            payload_len,
+            expected_payload_crc,
+            read_chunk,
         )
-        .map_err(|error| self.io_failure("write raft snapshot temp file", temp_path, error))?;
-        Ok(())
-    }
-
-    fn write_snapshot_temp_bytes(
-        &mut self,
-        file: &mut File,
-        temp_path: &Path,
-        bytes: &[u8],
-    ) -> Result<(), RaftSnapshotStoreWriteError> {
-        file.write_all(bytes)
-            .map_err(|error| self.io_failure("write raft snapshot temp file", temp_path, error))
+        .map_err(|error| self.poison_if_io(error))
     }
 
     fn publish_snapshot_file(
@@ -196,6 +163,81 @@ impl FileRaftSnapshotStore {
             Ok(()) => Ok(()),
             Err(error) => Err(self.poison_if_io(error)),
         }
+    }
+}
+
+pub(super) fn write_snapshot_envelope<'a>(
+    file: &mut File,
+    temp_path: &Path,
+    header: &[u8],
+    payload_len: u64,
+    expected_payload_crc: Option<u32>,
+    read_chunk: &mut impl FnMut(u64, u32) -> Result<Cow<'a, [u8]>, RaftSnapshotStoreWriteError>,
+) -> Result<(), RaftSnapshotStoreWriteError> {
+    measure(
+        Stage::SnapshotDataWrite,
+        || -> Result<(), RaftSnapshotStoreWriteError> {
+            let mut envelope_crc = RunningCrc32::new();
+            let mut payload_crc = RunningCrc32::new();
+            write_snapshot_temp_bytes(file, temp_path, header)?;
+            envelope_crc.update(header);
+
+            let mut offset = 0u64;
+            while offset < payload_len {
+                let len = stream_chunk_len(payload_len - offset, SNAPSHOT_STREAM_CHUNK_BYTES);
+                let bytes = read_chunk(offset, len)?;
+                write_snapshot_temp_bytes(file, temp_path, bytes.as_ref())?;
+                payload_crc.update(bytes.as_ref());
+                envelope_crc.update(bytes.as_ref());
+                offset += u64::from(len);
+            }
+
+            if let Some(expected) = expected_payload_crc {
+                if payload_crc.value() != expected {
+                    return Err(
+                        RaftSnapshotStoreWriteError::SnapshotPayloadChecksumMismatch {
+                            expected,
+                            actual: payload_crc.value(),
+                        },
+                    );
+                }
+            }
+
+            let payload_crc_bytes = payload_crc.value().to_be_bytes();
+            write_snapshot_temp_bytes(file, temp_path, &payload_crc_bytes)?;
+            envelope_crc.update(&payload_crc_bytes);
+            write_snapshot_temp_bytes(file, temp_path, &envelope_crc.value().to_be_bytes())?;
+            Ok(())
+        },
+    )?;
+    measure(Stage::SnapshotDataSync, || file.sync_data())
+        .map_err(|error| snapshot_temp_io("write raft snapshot temp file", temp_path, error))?;
+    #[cfg(test)]
+    crate::storage_failpoint_test::check(
+        crate::storage_failpoint_test::DurabilityPoint::SnapshotAfterTempSync,
+    )
+    .map_err(|error| snapshot_temp_io("write raft snapshot temp file", temp_path, error))?;
+    Ok(())
+}
+
+fn write_snapshot_temp_bytes(
+    file: &mut File,
+    temp_path: &Path,
+    bytes: &[u8],
+) -> Result<(), RaftSnapshotStoreWriteError> {
+    file.write_all(bytes)
+        .map_err(|error| snapshot_temp_io("write raft snapshot temp file", temp_path, error))
+}
+
+pub(super) fn snapshot_temp_io(
+    operation: &'static str,
+    path: &Path,
+    error: std::io::Error,
+) -> RaftSnapshotStoreWriteError {
+    RaftSnapshotStoreWriteError::Io {
+        operation,
+        path: path.to_owned(),
+        source: error.into(),
     }
 }
 
