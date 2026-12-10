@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::Instant,
+    time::{Duration, Instant, SystemTime},
 };
 
 /// An instrumented steady-state operation, not an inferred durability promise.
@@ -113,11 +113,19 @@ pub struct Metric {
     pub buckets: Vec<u64>,
 }
 
+type SyncSpanReporter = dyn Fn(SystemTime, Duration);
+
+struct SyncTrace {
+    minimum: Duration,
+    report: Arc<SyncSpanReporter>,
+}
+
 #[derive(Default)]
 struct State {
     enabled: bool,
     metrics: [Metric; NAMES.len()],
     snapshot_preparation_active: Option<Arc<AtomicBool>>,
+    wal_sync_trace: Option<SyncTrace>,
 }
 std::thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
@@ -133,6 +141,16 @@ pub fn set_enabled(enabled: bool) {
 pub fn track_snapshot_preparation(active: Arc<AtomicBool>) {
     STATE.with_borrow_mut(|state| {
         state.snapshot_preparation_active = Some(active);
+    });
+}
+
+/// Reports slow WAL data sync intervals on this diagnostics-enabled thread.
+pub fn trace_slow_wal_syncs(minimum: Duration, report: impl Fn(SystemTime, Duration) + 'static) {
+    STATE.with_borrow_mut(|state| {
+        state.wal_sync_trace = Some(SyncTrace {
+            minimum,
+            report: Arc::new(report),
+        });
     });
 }
 
@@ -153,6 +171,7 @@ pub struct Timer {
     stage: Stage,
     started: Option<Instant>,
     snapshot_preparation_active: bool,
+    sync_wall_start: Option<SystemTime>,
 }
 impl Timer {
     /// Starts a timer only when diagnostics are enabled on this thread.
@@ -161,6 +180,10 @@ impl Timer {
         STATE.with_borrow(|state| Self {
             stage,
             started: state.enabled.then(Instant::now),
+            sync_wall_start: (state.enabled
+                && matches!(stage, Stage::BatchSync)
+                && state.wal_sync_trace.is_some())
+            .then(SystemTime::now),
             snapshot_preparation_active: state.enabled
                 && matches!(stage, Stage::BatchSync)
                 && state
@@ -173,13 +196,20 @@ impl Timer {
 impl Drop for Timer {
     fn drop(&mut self) {
         if let Some(started) = self.started {
-            let ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            STATE.with_borrow_mut(|state| {
+            let elapsed = started.elapsed();
+            let ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+            let trace = STATE.with_borrow_mut(|state| {
                 state.metrics[self.stage as usize].record(ns);
                 if self.snapshot_preparation_active {
                     state.metrics[Stage::BatchSyncDuringSnapshotPreparation as usize].record(ns);
                 }
+                let start = self.sync_wall_start?;
+                let trace = state.wal_sync_trace.as_ref()?;
+                (elapsed >= trace.minimum).then(|| (start, trace.report.clone()))
             });
+            if let Some((start, report)) = trace {
+                report(start, elapsed);
+            }
         }
     }
 }

@@ -40,3 +40,32 @@ fn wal_sync_tag_reflects_activity_at_the_start_of_the_sync() {
     assert_eq!(calls("batch_sync_during_snapshot_preparation"), 1);
     set_enabled(false);
 }
+
+#[test]
+fn wal_span_reports_only_tagged_sync_and_can_read_the_completed_counter() {
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+
+    set_enabled(true);
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let captured = observed.clone();
+    trace_slow_wal_syncs(Duration::ZERO, move |start, elapsed| {
+        let counters = snapshot();
+        assert_eq!(
+            counters
+                .iter()
+                .find(|(name, _)| *name == "batch_sync")
+                .unwrap()
+                .1
+                .calls,
+            1,
+        );
+        captured.borrow_mut().push((start, elapsed));
+    });
+    measure(Stage::BatchWrite, || ());
+    assert!(observed.borrow().is_empty());
+    measure(Stage::BatchSync, || ());
+    assert_eq!(observed.borrow().len(), 1);
+    set_enabled(false);
+    measure(Stage::BatchSync, || ());
+    assert_eq!(observed.borrow().len(), 1);
+}
