@@ -296,11 +296,22 @@ impl State {
         if let Some(gate) = self.reclaim_gate.take() {
             gate.hold();
         }
-        let snapshot = reclamation::snapshot_reference(&self.snapshot_directory, self.compacted)
-            .map_err(|source| reclamation::Failure {
-                operation: "bind WAL checkpoint to current snapshot",
-                source,
-            })?;
+        let ownership = cfg!(feature = "reuse-published-snapshot").then(|| self.ownership.clone());
+        // Retain the guard through generation selection so publication cannot
+        // replace the descriptor while this checkpoint is being bound to it.
+        let publication = ownership
+            .as_ref()
+            .and_then(|owner| owner.published_snapshot());
+        let snapshot = match publication.as_deref().and_then(Option::as_ref) {
+            Some(current) => measure(Stage::WalPublishedSnapshotReference, || {
+                reclamation::reference_covering(current.descriptor(), self.compacted)
+            }),
+            None => reclamation::snapshot_reference(&self.snapshot_directory, self.compacted),
+        }
+        .map_err(|source| reclamation::Failure {
+            operation: "bind WAL checkpoint to current snapshot",
+            source,
+        })?;
         let prepared = measure(Stage::WalCheckpointPrepare, || {
             reclamation::prepare(self, snapshot)
         })?;

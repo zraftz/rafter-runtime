@@ -84,9 +84,11 @@ pub enum Stage {
     SnapshotRecoveryDirectorySync,
     /// Recover publication of the snapshot directory in its parent.
     SnapshotRecoveryParentSync,
+    /// Use the current owner's verified publication to bind a WAL checkpoint.
+    WalPublishedSnapshotReference,
 }
 
-const NAMES: [&str; 32] = [
+const NAMES: [&str; 33] = [
     "kernel",
     "log_encode",
     "log_write",
@@ -119,6 +121,7 @@ const NAMES: [&str; 32] = [
     "snapshot_recovery_file_sync",
     "snapshot_recovery_directory_sync",
     "snapshot_recovery_parent_sync",
+    "wal_published_snapshot_reference",
 ];
 
 /// Cumulative timings on the owning thread; no percentile subtraction is valid.
@@ -142,13 +145,24 @@ struct WalTrace {
     include_writes: bool,
 }
 
-#[derive(Default)]
 struct State {
     enabled: bool,
     metrics: [Metric; NAMES.len()],
     snapshot_preparation_active: Option<Arc<AtomicBool>>,
     wal_trace: Option<WalTrace>,
 }
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            metrics: std::array::from_fn(|_| Metric::default()),
+            snapshot_preparation_active: None,
+            wal_trace: None,
+        }
+    }
+}
+
 std::thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }

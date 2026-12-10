@@ -37,6 +37,7 @@ pub use pending_transfer::{
     DecodePendingSnapshotTransferError, PendingSnapshotTransferStagingStatus,
 };
 pub use prepare::{PreparedSnapshotFile, SnapshotFilePreparation};
+pub(crate) use publish::PublishedSnapshot;
 pub use state::FileRaftSnapshotStore;
 
 #[cfg(test)]

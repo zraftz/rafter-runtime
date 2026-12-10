@@ -80,12 +80,19 @@ pub(super) fn snapshot_reference(
     let snapshot = snapshots.current_snapshot().ok_or_else(|| {
         codec::invalid("WAL compaction requires a durably published current snapshot")
     })?;
+    reference_covering(&snapshot, compacted)
+}
+
+pub(super) fn reference_covering(
+    snapshot: &RaftSnapshot,
+    compacted: LogIndex,
+) -> io::Result<SnapshotReference> {
     if snapshot.metadata.last_included_index < compacted {
         return Err(codec::invalid(
             "current snapshot does not cover the requested WAL compaction boundary",
         ));
     }
-    Ok(reference_from_snapshot(&snapshot))
+    Ok(reference_from_snapshot(snapshot))
 }
 
 pub(super) fn validate_snapshot(

@@ -8,12 +8,12 @@
 use std::{
     fs::{File, OpenOptions},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use fs4::{FileExt, TryLockError};
 
-use crate::StorageIoError;
+use crate::{raft_snapshot_store::PublishedSnapshot, StorageIoError};
 
 pub(crate) const FILE_STORE_OWNERSHIP_LOCK_NAME: &str = ".rafter-storage.lock";
 
@@ -23,6 +23,20 @@ pub(crate) type SharedFileStoreOwnership = Arc<FileStoreOwnership>;
 #[derive(Debug)]
 pub(crate) struct FileStoreOwnership {
     _file: File,
+    published_snapshot: Option<Mutex<Option<PublishedSnapshot>>>,
+}
+
+impl FileStoreOwnership {
+    /// Serializes selection of the current reference with snapshot publication.
+    pub(crate) fn published_snapshot(&self) -> Option<MutexGuard<'_, Option<PublishedSnapshot>>> {
+        self.published_snapshot.as_ref().map(|publication| {
+            publication.lock().unwrap_or_else(|poisoned| {
+                let mut guard = poisoned.into_inner();
+                *guard = None;
+                guard
+            })
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,7 +68,10 @@ pub(crate) fn acquire_file_store_ownership(
         })?;
 
     match FileExt::try_lock(&file) {
-        Ok(()) => Ok(Arc::new(FileStoreOwnership { _file: file })),
+        Ok(()) => Ok(Arc::new(FileStoreOwnership {
+            _file: file,
+            published_snapshot: cfg!(feature = "reuse-published-snapshot").then(Mutex::default),
+        })),
         Err(TryLockError::WouldBlock) => Err(AcquireFileStoreOwnershipError::AlreadyHeld {
             directory: directory.to_path_buf(),
         }),

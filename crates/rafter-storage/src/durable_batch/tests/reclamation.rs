@@ -45,6 +45,8 @@ fn rotation_times_verification_and_each_snapshot_recovery_sync() {
     let (h, mut l, mut s) = dir.open();
     publish(&h, &mut l, &[entry(1, b"one")], 1, None).unwrap();
     s.write_snapshot(snapshot(1)).unwrap();
+    drop((h, l, s));
+    let (_h, mut l, _s) = dir.open();
 
     set_enabled(true);
     l.compact_prefix_through(LogIndex(1)).unwrap();
@@ -69,6 +71,83 @@ fn rotation_times_verification_and_each_snapshot_recovery_sync() {
             "{name}"
         );
     }
+}
+
+#[cfg(feature = "reuse-published-snapshot")]
+#[test]
+fn rotation_reuses_the_current_publication_and_reopen_still_verifies_payload() {
+    use crate::telemetry::{set_enabled, snapshot as timings};
+
+    let dir = Directory::new();
+    let (h, mut l, mut s) = dir.open();
+    publish(&h, &mut l, &[entry(1, b"one"), entry(2, b"two")], 2, None).unwrap();
+    s.write_snapshot(snapshot(1)).unwrap();
+    let path = dir
+        .0
+        .join("snapshots")
+        .join(s.current_snapshot_file_name().unwrap());
+
+    set_enabled(true);
+    l.compact_prefix_through(LogIndex(1)).unwrap();
+    set_enabled(false);
+    let metrics = timings();
+    let calls = |stage| {
+        metrics
+            .iter()
+            .find(|(name, _)| *name == stage)
+            .unwrap()
+            .1
+            .calls
+    };
+    assert_eq!(calls("wal_published_snapshot_reference"), 1);
+    assert_eq!(calls("wal_snapshot_reference"), 0);
+    assert_eq!(l.replay_entries(), [entry(2, b"two")]);
+    drop((h, l, s));
+
+    let mut bytes = fs::read(&path).unwrap();
+    let index = bytes.len() - 9;
+    bytes[index] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    let error = WalRaftNodeStores::open(&dir.0).unwrap_err();
+    assert!(error.to_string().contains("checksum"), "{error}");
+}
+
+#[cfg(feature = "reuse-published-snapshot")]
+#[test]
+fn interrupted_publication_revokes_the_previous_reference() {
+    use crate::telemetry::{set_enabled, snapshot as timings};
+
+    let dir = Directory::new();
+    let (h, mut l, mut s) = dir.open();
+    publish(&h, &mut l, &[entry(1, b"one"), entry(2, b"two")], 2, None).unwrap();
+    s.write_snapshot(snapshot(1)).unwrap();
+    let interrupted = arm(DurabilityPoint::SnapshotAfterManifestRename);
+    assert!(s.write_snapshot(snapshot(2)).is_err());
+    interrupted.assert_triggered();
+    drop(interrupted);
+
+    set_enabled(true);
+    l.compact_prefix_through(LogIndex(2)).unwrap();
+    set_enabled(false);
+    let metrics = timings();
+    let calls = |stage| {
+        metrics
+            .iter()
+            .find(|(name, _)| *name == stage)
+            .unwrap()
+            .1
+            .calls
+    };
+    assert_eq!(calls("wal_snapshot_reference"), 1);
+    assert_eq!(calls("wal_published_snapshot_reference"), 0);
+    drop((h, l, s));
+
+    let (_h, l, s) = dir.open();
+    assert_eq!(
+        s.current_snapshot().unwrap().metadata.last_included_index,
+        LogIndex(2)
+    );
+    assert_eq!(l.compacted_through(), LogIndex(2));
 }
 
 #[test]

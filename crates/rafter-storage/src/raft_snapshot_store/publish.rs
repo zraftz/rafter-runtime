@@ -25,6 +25,16 @@ use super::{
     RaftSnapshotStore, RaftSnapshotStoreWriteError, SnapshotManifest, SNAPSHOT_STREAM_CHUNK_BYTES,
 };
 
+/// Proof issued by the live, exclusively owned store after durable publication.
+#[derive(Debug)]
+pub(crate) struct PublishedSnapshot(RaftSnapshot);
+
+impl PublishedSnapshot {
+    pub(crate) fn descriptor(&self) -> &RaftSnapshot {
+        &self.0
+    }
+}
+
 impl FileRaftSnapshotStore {
     /// Streams an immutable snapshot envelope, publishes its current manifest,
     /// then clears obsolete inbound staging.
@@ -69,6 +79,17 @@ impl FileRaftSnapshotStore {
         descriptor: &RaftSnapshot,
         payload_offset: u64,
     ) -> Result<(), RaftSnapshotStoreWriteError> {
+        let ownership = self
+            .ownership
+            .as_ref()
+            .filter(|_| cfg!(feature = "reuse-published-snapshot"))
+            .cloned();
+        let mut publication = ownership
+            .as_ref()
+            .and_then(|owner| owner.published_snapshot());
+        if let Some(current) = publication.as_mut() {
+            **current = None;
+        }
         self.publish_snapshot_file(temp_path, snapshot_path)?;
         self.publish_current_manifest(sequence, &file_name)?;
         self.next_sequence = sequence.checked_add(1);
@@ -80,7 +101,12 @@ impl FileRaftSnapshotStore {
             payload_offset,
         });
         match self.clear_pending_snapshot_transfer() {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                if let Some(current) = publication.as_mut() {
+                    **current = Some(PublishedSnapshot(descriptor.clone()));
+                }
+                Ok(())
+            }
             Err(error) => Err(self.snapshot_committed_cleanup_failure(committed_file_name, error)),
         }
     }
