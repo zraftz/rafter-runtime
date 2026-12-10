@@ -69,3 +69,23 @@ fn wal_span_reports_only_tagged_sync_and_can_read_the_completed_counter() {
     measure(Stage::BatchSync, || ());
     assert_eq!(observed.borrow().len(), 1);
 }
+
+#[test]
+fn wal_io_trace_includes_record_writes_and_data_syncs() {
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+
+    set_enabled(true);
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let captured = observed.clone();
+    trace_slow_wal_io(Duration::ZERO, move |stage, _, _| {
+        captured.borrow_mut().push(stage as usize);
+    });
+    measure(Stage::BatchEncode, || ());
+    measure(Stage::BatchWrite, || ());
+    measure(Stage::BatchSync, || ());
+    assert_eq!(
+        *observed.borrow(),
+        [Stage::BatchWrite as usize, Stage::BatchSync as usize]
+    );
+    set_enabled(false);
+}

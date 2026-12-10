@@ -113,11 +113,12 @@ pub struct Metric {
     pub buckets: Vec<u64>,
 }
 
-type SyncSpanReporter = dyn Fn(SystemTime, Duration);
+type WalSpanReporter = dyn Fn(Stage, SystemTime, Duration);
 
-struct SyncTrace {
+struct WalTrace {
     minimum: Duration,
-    report: Arc<SyncSpanReporter>,
+    report: Arc<WalSpanReporter>,
+    include_writes: bool,
 }
 
 #[derive(Default)]
@@ -125,7 +126,7 @@ struct State {
     enabled: bool,
     metrics: [Metric; NAMES.len()],
     snapshot_preparation_active: Option<Arc<AtomicBool>>,
-    wal_sync_trace: Option<SyncTrace>,
+    wal_trace: Option<WalTrace>,
 }
 std::thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
@@ -146,10 +147,27 @@ pub fn track_snapshot_preparation(active: Arc<AtomicBool>) {
 
 /// Reports slow WAL data sync intervals on this diagnostics-enabled thread.
 pub fn trace_slow_wal_syncs(minimum: Duration, report: impl Fn(SystemTime, Duration) + 'static) {
+    configure_wal_trace(minimum, false, move |_, at, elapsed| report(at, elapsed));
+}
+
+/// Reports slow WAL record writes and data syncs on this diagnostics-enabled thread.
+pub fn trace_slow_wal_io(
+    minimum: Duration,
+    report: impl Fn(Stage, SystemTime, Duration) + 'static,
+) {
+    configure_wal_trace(minimum, true, report);
+}
+
+fn configure_wal_trace(
+    minimum: Duration,
+    include_writes: bool,
+    report: impl Fn(Stage, SystemTime, Duration) + 'static,
+) {
     STATE.with_borrow_mut(|state| {
-        state.wal_sync_trace = Some(SyncTrace {
+        state.wal_trace = Some(WalTrace {
             minimum,
             report: Arc::new(report),
+            include_writes,
         });
     });
 }
@@ -171,7 +189,7 @@ pub struct Timer {
     stage: Stage,
     started: Option<Instant>,
     snapshot_preparation_active: bool,
-    sync_wall_start: Option<SystemTime>,
+    wal_wall_start: Option<SystemTime>,
 }
 impl Timer {
     /// Starts a timer only when diagnostics are enabled on this thread.
@@ -180,9 +198,11 @@ impl Timer {
         STATE.with_borrow(|state| Self {
             stage,
             started: state.enabled.then(Instant::now),
-            sync_wall_start: (state.enabled
-                && matches!(stage, Stage::BatchSync)
-                && state.wal_sync_trace.is_some())
+            wal_wall_start: (state.enabled
+                && state.wal_trace.as_ref().is_some_and(|trace| {
+                    matches!(stage, Stage::BatchSync)
+                        || (trace.include_writes && matches!(stage, Stage::BatchWrite))
+                }))
             .then(SystemTime::now),
             snapshot_preparation_active: state.enabled
                 && matches!(stage, Stage::BatchSync)
@@ -203,12 +223,12 @@ impl Drop for Timer {
                 if self.snapshot_preparation_active {
                     state.metrics[Stage::BatchSyncDuringSnapshotPreparation as usize].record(ns);
                 }
-                let start = self.sync_wall_start?;
-                let trace = state.wal_sync_trace.as_ref()?;
+                let start = self.wal_wall_start?;
+                let trace = state.wal_trace.as_ref()?;
                 (elapsed >= trace.minimum).then(|| (start, trace.report.clone()))
             });
             if let Some((start, report)) = trace {
-                report(start, elapsed);
+                report(self.stage, start, elapsed);
             }
         }
     }
