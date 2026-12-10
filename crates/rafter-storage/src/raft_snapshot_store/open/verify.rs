@@ -63,10 +63,9 @@ fn read_verified_envelope(
     path: &Path,
 ) -> Result<(File, VerifiedSnapshotEnvelope), OpenRaftSnapshotStoreError> {
     let io_error = |operation: &'static str| {
-        let path = path.to_path_buf();
         move |error: std::io::Error| OpenRaftSnapshotStoreError::Io {
             operation,
-            path: path.clone(),
+            path: path.to_path_buf(),
             source: error.into(),
         }
     };
