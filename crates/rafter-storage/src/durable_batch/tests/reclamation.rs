@@ -38,6 +38,40 @@ fn compaction_bounds_physical_history_and_continues_publication_sequence() {
 }
 
 #[test]
+fn rotation_times_verification_and_each_snapshot_recovery_sync() {
+    use crate::telemetry::{set_enabled, snapshot as timings};
+
+    let dir = Directory::new();
+    let (h, mut l, mut s) = dir.open();
+    publish(&h, &mut l, &[entry(1, b"one")], 1, None).unwrap();
+    s.write_snapshot(snapshot(1)).unwrap();
+
+    set_enabled(true);
+    l.compact_prefix_through(LogIndex(1)).unwrap();
+    set_enabled(false);
+    let metrics = timings();
+    for name in [
+        "wal_snapshot_reference",
+        "snapshot_recovery_verify",
+        "snapshot_recovery_manifest_sync",
+        "snapshot_recovery_file_sync",
+        "snapshot_recovery_directory_sync",
+        "snapshot_recovery_parent_sync",
+    ] {
+        assert_eq!(
+            metrics
+                .iter()
+                .find(|(key, _)| *key == name)
+                .unwrap()
+                .1
+                .calls,
+            1,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn later_checkpoint_reclaims_the_previous_generation() {
     let dir = Directory::new();
     let (h, mut l, mut s) = dir.open();

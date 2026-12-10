@@ -13,6 +13,7 @@ use crate::{
     checksum::RunningCrc32,
     durable_fs::sync_recovered_file,
     raft_snapshot_codec::{decode_raft_snapshot_header, SnapshotEnvelopeHeader},
+    telemetry::{measure, measure_snapshot_verification, Stage},
     DecodeRaftSnapshotError,
 };
 
@@ -46,6 +47,21 @@ pub(super) struct VerifiedSnapshotEnvelope {
 pub(super) fn verify_snapshot_envelope(
     path: &Path,
 ) -> Result<VerifiedSnapshotEnvelope, OpenRaftSnapshotStoreError> {
+    let (file, verified) = measure_snapshot_verification(|| read_verified_envelope(path))?;
+    measure(Stage::SnapshotRecoveryFileSync, || {
+        sync_recovered_file(&file)
+    })
+    .map_err(|error| OpenRaftSnapshotStoreError::Io {
+        operation: "sync recovered raft snapshot",
+        path: path.to_path_buf(),
+        source: error.into(),
+    })?;
+    Ok(verified)
+}
+
+fn read_verified_envelope(
+    path: &Path,
+) -> Result<(File, VerifiedSnapshotEnvelope), OpenRaftSnapshotStoreError> {
     let io_error = |operation: &'static str| {
         let path = path.to_path_buf();
         move |error: std::io::Error| OpenRaftSnapshotStoreError::Io {
@@ -148,11 +164,13 @@ pub(super) fn verify_snapshot_envelope(
             actual: payload_crc.value(),
         }));
     }
-    sync_recovered_file(&file).map_err(io_error("sync recovered raft snapshot"))?;
-    Ok(VerifiedSnapshotEnvelope {
-        header,
-        payload_crc32: expected_payload_crc,
-    })
+    Ok((
+        file,
+        VerifiedSnapshotEnvelope {
+            header,
+            payload_crc32: expected_payload_crc,
+        },
+    ))
 }
 
 fn snapshot_file_len(path: &Path) -> Result<u64, OpenRaftSnapshotStoreError> {

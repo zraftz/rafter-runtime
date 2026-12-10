@@ -2,7 +2,7 @@
 //!
 //! Disabled by default. Enable on the thread that owns the runtime, and read
 //! snapshots there. Counters cover attempted instrumented operations, including
-//! failures; they exclude recovery. Snapshot publication and WAL reclamation
+//! failures. Snapshot publication, recovery and WAL reclamation
 //! expose their whole operation and constituent phases separately.
 //! Timing runs should disable diagnostics and use a separate diagnostic run.
 
@@ -70,9 +70,23 @@ pub enum Stage {
     WalEntryRetirementFallback,
     /// WAL data sync started while a local snapshot worker was preparing its file.
     BatchSyncDuringSnapshotPreparation,
+    /// Full recovery-style snapshot lookup while rotating the live WAL.
+    WalSnapshotReference,
+    /// Read and verify a snapshot envelope before its recovery sync.
+    SnapshotRecoveryVerify,
+    /// Linux thread CPU time spent reading and verifying the same envelope.
+    SnapshotRecoveryVerifyCpu,
+    /// Recover the snapshot manifest's file contents.
+    SnapshotRecoveryManifestSync,
+    /// Recover the selected snapshot's file contents.
+    SnapshotRecoveryFileSync,
+    /// Complete publication in the recovered snapshot directory.
+    SnapshotRecoveryDirectorySync,
+    /// Recover publication of the snapshot directory in its parent.
+    SnapshotRecoveryParentSync,
 }
 
-const NAMES: [&str; 25] = [
+const NAMES: [&str; 32] = [
     "kernel",
     "log_encode",
     "log_write",
@@ -98,6 +112,13 @@ const NAMES: [&str; 25] = [
     "snapshot_kernel_commit",
     "wal_entry_retirement_fallback",
     "batch_sync_during_snapshot_preparation",
+    "wal_snapshot_reference",
+    "snapshot_recovery_verify",
+    "snapshot_recovery_verify_cpu",
+    "snapshot_recovery_manifest_sync",
+    "snapshot_recovery_file_sync",
+    "snapshot_recovery_directory_sync",
+    "snapshot_recovery_parent_sync",
 ];
 
 /// Cumulative timings on the owning thread; no percentile subtraction is valid.
@@ -249,6 +270,34 @@ impl Metric {
 pub fn measure<T>(stage: Stage, operation: impl FnOnce() -> T) -> T {
     let _timer = Timer::start(stage);
     operation()
+}
+
+pub(crate) fn measure_snapshot_verification<T>(operation: impl FnOnce() -> T) -> T {
+    let timer = Timer::start(Stage::SnapshotRecoveryVerify);
+    let cpu_start = timer.started.and_then(|_| thread_cpu_time_ns());
+    let result = operation();
+    if let Some(elapsed) = cpu_start.and_then(|start| thread_cpu_time_ns()?.checked_sub(start)) {
+        STATE.with_borrow_mut(|state| {
+            state.metrics[Stage::SnapshotRecoveryVerifyCpu as usize].record(elapsed);
+        });
+    }
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn thread_cpu_time_ns() -> Option<u64> {
+    // The first schedstat field is time spent executing on the current thread, in ns.
+    std::fs::read_to_string("/proc/thread-self/schedstat")
+        .ok()?
+        .split_ascii_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn thread_cpu_time_ns() -> Option<u64> {
+    None
 }
 
 #[cfg(test)]

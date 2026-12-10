@@ -12,6 +12,7 @@ use super::{
 use crate::{
     durable_fs::{sync_directory, sync_parent_directory, ParentDirectorySyncBatch},
     file_store_health::FileStoreHealth,
+    telemetry::{measure, Stage},
 };
 
 mod verify;
@@ -102,19 +103,23 @@ impl FileRaftSnapshotStore {
         let (pending, pending_transfer_recovery) = read_staged_transfer(&directory)?;
         // A visible manifest rename may have outlived its writer. Complete
         // that publication barrier after syncing all files selected above.
-        sync_directory(&directory).map_err(|error| OpenRaftSnapshotStoreError::Io {
+        measure(Stage::SnapshotRecoveryDirectorySync, || {
+            sync_directory(&directory)
+        })
+        .map_err(|error| OpenRaftSnapshotStoreError::Io {
             operation: "sync recovered raft snapshot directory",
             path: directory.clone(),
             source: error.into(),
         })?;
         match parent_sync {
             ParentSync::Immediate => {
-                sync_parent_directory(&directory).map_err(|error| {
-                    OpenRaftSnapshotStoreError::Io {
-                        operation: "sync raft snapshot parent directory",
-                        path: directory.clone(),
-                        source: error.into(),
-                    }
+                measure(Stage::SnapshotRecoveryParentSync, || {
+                    sync_parent_directory(&directory)
+                })
+                .map_err(|error| OpenRaftSnapshotStoreError::Io {
+                    operation: "sync raft snapshot parent directory",
+                    path: directory.clone(),
+                    source: error.into(),
                 })?;
             }
             ParentSync::Batched(batch) => batch.record_parent_of(&directory),

@@ -75,6 +75,7 @@ pub(super) fn snapshot_reference(
     directory: &Path,
     compacted: LogIndex,
 ) -> io::Result<SnapshotReference> {
+    let _reference = crate::telemetry::Timer::start(crate::telemetry::Stage::WalSnapshotReference);
     let snapshots = FileRaftSnapshotStore::open(directory).map_err(io::Error::other)?;
     let snapshot = snapshots.current_snapshot().ok_or_else(|| {
         codec::invalid("WAL compaction requires a durably published current snapshot")

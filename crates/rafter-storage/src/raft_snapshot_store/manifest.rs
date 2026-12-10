@@ -13,7 +13,11 @@ pub(super) use crate::format::v1::snapshot_manifest::{encode_manifest, SnapshotM
 pub use crate::format::v1::snapshot_manifest::{
     RaftSnapshotManifestDecodeError, RaftSnapshotManifestEncodeError,
 };
-use crate::{durable_fs::sync_recovered_file, format::v1::snapshot_manifest::decode_manifest};
+use crate::{
+    durable_fs::sync_recovered_file,
+    format::v1::snapshot_manifest::decode_manifest,
+    telemetry::{measure, Stage},
+};
 
 use super::OpenRaftSnapshotStoreError;
 
@@ -39,7 +43,10 @@ pub(super) fn read_manifest(
             source: error.into(),
         })?;
     let manifest = decode_manifest(&bytes).map_err(OpenRaftSnapshotStoreError::Manifest)?;
-    sync_recovered_file(&file).map_err(|error| OpenRaftSnapshotStoreError::Io {
+    measure(Stage::SnapshotRecoveryManifestSync, || {
+        sync_recovered_file(&file)
+    })
+    .map_err(|error| OpenRaftSnapshotStoreError::Io {
         operation: "sync recovered raft snapshot manifest",
         path: manifest_path.to_path_buf(),
         source: error.into(),
