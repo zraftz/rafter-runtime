@@ -6,7 +6,14 @@
 //! expose their whole operation and constituent phases separately.
 //! Timing runs should disable diagnostics and use a separate diagnostic run.
 
-use std::{cell::RefCell, time::Instant};
+use std::{
+    cell::RefCell,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Instant,
+};
 
 /// An instrumented steady-state operation, not an inferred durability promise.
 #[derive(Clone, Copy, Debug)]
@@ -61,9 +68,11 @@ pub enum Stage {
     SnapshotKernelCommit,
     /// Destruction of WAL entries on the owner when the drop worker cannot take them.
     WalEntryRetirementFallback,
+    /// WAL data sync started while a local snapshot worker was preparing its file.
+    BatchSyncDuringSnapshotPreparation,
 }
 
-const NAMES: [&str; 24] = [
+const NAMES: [&str; 25] = [
     "kernel",
     "log_encode",
     "log_write",
@@ -88,6 +97,7 @@ const NAMES: [&str; 24] = [
     "snapshot_kernel_prepare",
     "snapshot_kernel_commit",
     "wal_entry_retirement_fallback",
+    "batch_sync_during_snapshot_preparation",
 ];
 
 /// Cumulative timings on the owning thread; no percentile subtraction is valid.
@@ -107,6 +117,7 @@ pub struct Metric {
 struct State {
     enabled: bool,
     metrics: [Metric; NAMES.len()],
+    snapshot_preparation_active: Option<Arc<AtomicBool>>,
 }
 std::thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
@@ -115,6 +126,14 @@ std::thread_local! {
 /// Enables or disables diagnostics on the calling thread without resetting counts.
 pub fn set_enabled(enabled: bool) {
     STATE.with_borrow_mut(|state| state.enabled = enabled);
+}
+
+/// Associates this owner's WAL samples with the local snapshot worker's activity.
+/// A sync is attributed according to activity observed when the sync starts.
+pub fn track_snapshot_preparation(active: Arc<AtomicBool>) {
+    STATE.with_borrow_mut(|state| {
+        state.snapshot_preparation_active = Some(active);
+    });
 }
 
 /// Returns named cumulative counters for the calling thread.
@@ -133,15 +152,22 @@ pub fn snapshot() -> Vec<(&'static str, Metric)> {
 pub struct Timer {
     stage: Stage,
     started: Option<Instant>,
+    snapshot_preparation_active: bool,
 }
 impl Timer {
     /// Starts a timer only when diagnostics are enabled on this thread.
     #[must_use]
     pub fn start(stage: Stage) -> Self {
-        Self {
+        STATE.with_borrow(|state| Self {
             stage,
-            started: STATE.with_borrow(|state| state.enabled.then(Instant::now)),
-        }
+            started: state.enabled.then(Instant::now),
+            snapshot_preparation_active: state.enabled
+                && matches!(stage, Stage::BatchSync)
+                && state
+                    .snapshot_preparation_active
+                    .as_ref()
+                    .is_some_and(|active| active.load(Ordering::Acquire)),
+        })
     }
 }
 impl Drop for Timer {
@@ -149,15 +175,23 @@ impl Drop for Timer {
         if let Some(started) = self.started {
             let ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             STATE.with_borrow_mut(|state| {
-                let metric = &mut state.metrics[self.stage as usize];
-                metric.calls = metric.calls.saturating_add(1);
-                metric.total_ns = metric.total_ns.saturating_add(ns);
-                metric.max_ns = metric.max_ns.max(ns);
-                metric.buckets.resize(64, 0);
-                let bucket = 63 - ns.max(1).leading_zeros() as usize;
-                metric.buckets[bucket] = metric.buckets[bucket].saturating_add(1);
+                state.metrics[self.stage as usize].record(ns);
+                if self.snapshot_preparation_active {
+                    state.metrics[Stage::BatchSyncDuringSnapshotPreparation as usize].record(ns);
+                }
             });
         }
+    }
+}
+
+impl Metric {
+    fn record(&mut self, ns: u64) {
+        self.calls = self.calls.saturating_add(1);
+        self.total_ns = self.total_ns.saturating_add(ns);
+        self.max_ns = self.max_ns.max(ns);
+        self.buckets.resize(64, 0);
+        let bucket = 63 - ns.max(1).leading_zeros() as usize;
+        self.buckets[bucket] = self.buckets[bucket].saturating_add(1);
     }
 }
 

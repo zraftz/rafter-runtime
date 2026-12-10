@@ -14,3 +14,29 @@ fn diagnostics_are_opt_in_and_preserve_errors() {
     assert_eq!(metric.calls, before + 1);
     assert_eq!(metric.buckets.iter().sum::<u64>(), metric.calls);
 }
+
+#[test]
+fn wal_sync_tag_reflects_activity_at_the_start_of_the_sync() {
+    set_enabled(true);
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    track_snapshot_preparation(active.clone());
+    let outside = Timer::start(Stage::BatchSync);
+    active.store(true, std::sync::atomic::Ordering::Release);
+    drop(outside);
+
+    let during = Timer::start(Stage::BatchSync);
+    active.store(false, std::sync::atomic::Ordering::Release);
+    drop(during);
+    let metrics = snapshot();
+    let calls = |name| {
+        metrics
+            .iter()
+            .find(|(stage, _)| *stage == name)
+            .unwrap()
+            .1
+            .calls
+    };
+    assert_eq!(calls("batch_sync"), 2);
+    assert_eq!(calls("batch_sync_during_snapshot_preparation"), 1);
+    set_enabled(false);
+}

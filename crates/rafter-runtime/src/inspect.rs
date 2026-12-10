@@ -112,6 +112,12 @@ impl<H: RaftHardStateStore, L: RaftLogSegment, S: RaftSnapshotStore + SnapshotCh
         self.node.snapshot()
     }
 
+    /// Returns the durable log store for read-only backend inspection.
+    #[must_use]
+    pub fn log_store(&self) -> &L {
+        &self.log_segment
+    }
+
     /// Returns the durable snapshot store backing this runtime.
     #[must_use]
     pub fn snapshot_store(&self) -> &S {

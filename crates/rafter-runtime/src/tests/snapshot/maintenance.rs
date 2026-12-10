@@ -1,11 +1,14 @@
 //! Runtime-owned snapshot retention over the file-backed store.
 
-use std::fs;
+use std::{fs, num::NonZeroU64};
 
 use rafter::{
     Input as RaftInput, LogIndex, Output as RaftOutput, SnapshotChunkRequest, SnapshotChunkSource,
 };
 use rafter_storage::{
+    durable_batch::{
+        WalRaftHardStateStore, WalRaftLogSegment, WalRaftNodeStores, WalRaftNodeStoresOptions,
+    },
     FileRaftHardStateStore, FileRaftLogSegment, FileRaftNodeStores, FileRaftSnapshotStore,
     RaftSnapshotStore, SnapshotRetention,
 };
@@ -28,7 +31,11 @@ fn open_node(directory: &TestDirectory) -> FileNode {
     .expect("single-voter runtime opens")
 }
 
-fn commit(runtime: &mut FileNode, payload: &[u8], index: u64) {
+fn commit<H: RaftHardStateStore, L: RaftLogSegment>(
+    runtime: &mut DurableRaftNode<H, L, FileRaftSnapshotStore>,
+    payload: &[u8],
+    index: u64,
+) {
     let outputs = runtime
         .step(RaftInput::ClientProposal {
             payload: payload.to_vec(),
@@ -233,4 +240,115 @@ fn prepared_file_holds_ownership_until_abandoned() {
     let reopened = open_node(&directory);
     assert_eq!(reopened.snapshot_index(), LogIndex(0));
     assert_eq!(reopened.commit_index(), LogIndex(2));
+}
+
+type WalNode = DurableRaftNode<WalRaftHardStateStore, WalRaftLogSegment, FileRaftSnapshotStore>;
+
+fn open_wal_node(directory: &TestDirectory) -> WalNode {
+    let options = WalRaftNodeStoresOptions::new()
+        .with_background_retirement(NonZeroU64::new(1024 * 1024).unwrap());
+    let (hard, log, snapshots) = WalRaftNodeStores::open_with_options(directory.path(), options)
+        .expect("shared WAL opens")
+        .into_parts();
+    DurableRaftNode::with_storage_and_snapshot_store(raft_config(1, &[]), hard, log, snapshots)
+        .expect("node opens from authoritative files")
+}
+
+fn prepare_wal_snapshot(runtime: &mut WalNode) -> rafter_storage::PreparedSnapshotFile {
+    runtime.step(RaftInput::Tick).expect("elect single voter");
+    commit(runtime, b"snapshot prefix", 2);
+    let candidate = raft_snapshot_for_writer(2, 1, 1, 1, b"application through two");
+    let descriptor = RaftSnapshot::from_payload(candidate.metadata, &candidate.application_payload);
+    let reservation = runtime
+        .reserve_local_snapshot_file(descriptor, 1024)
+        .unwrap()
+        .unwrap();
+    let preparation =
+        std::thread::spawn(move || reservation.prepare(&candidate.application_payload));
+    commit(runtime, b"committed during preparation", 3);
+    preparation.join().unwrap().unwrap()
+}
+
+#[test]
+fn staged_snapshot_reclaims_shared_wal_and_restores_committed_suffix() {
+    let directory = TestDirectory::new("staged-snapshot-wal");
+    let mut runtime = open_wal_node(&directory);
+    let prepared = prepare_wal_snapshot(&mut runtime);
+    assert_eq!(runtime.log_store().compacted_through(), LogIndex(0));
+    assert!(runtime
+        .compact_log_with_prepared_snapshot_file(prepared)
+        .unwrap()
+        .is_some());
+    assert!(directory.path().join("raft-wal-current").is_file());
+    assert_eq!(runtime.log_store().compacted_through(), LogIndex(2));
+    drop(runtime);
+
+    let reopened = open_wal_node(&directory);
+    assert_eq!(reopened.snapshot_index(), LogIndex(2));
+    assert_eq!(reopened.commit_index(), LogIndex(3));
+    let retained = reopened.log_store().replay_entries();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].index, LogIndex(3));
+}
+
+#[test]
+fn failed_staged_snapshot_publication_leaves_shared_wal_prefix() {
+    let directory = TestDirectory::new("staged-snapshot-wal-publication-failure");
+    let mut runtime = open_wal_node(&directory);
+    let prepared = prepare_wal_snapshot(&mut runtime);
+    let blocked = directory.path().join("snapshots/current.snapshot");
+    fs::create_dir(&blocked).unwrap();
+    let result = runtime.compact_log_with_prepared_snapshot_file(prepared);
+    assert!(
+        matches!(result, Err(RaftRuntimeError::SnapshotWrite(_))),
+        "{result:?}"
+    );
+    assert_eq!(runtime.log_store().compacted_through(), LogIndex(0));
+    drop(runtime);
+    fs::remove_dir(blocked).unwrap();
+
+    let reopened = open_wal_node(&directory);
+    assert_eq!(reopened.snapshot_index(), LogIndex(0));
+    assert_eq!(reopened.commit_index(), LogIndex(3));
+    assert_eq!(reopened.log_store().replay_entries().len(), 3);
+}
+
+#[test]
+fn staged_snapshot_survives_shared_wal_reclamation_publication_failure() {
+    let directory = TestDirectory::new("staged-snapshot-wal-reclamation-failure");
+    let mut runtime = open_wal_node(&directory);
+    let prepared = prepare_wal_snapshot(&mut runtime);
+    let blocked = directory.path().join("raft-wal-current");
+    fs::create_dir(&blocked).unwrap();
+    let result = runtime.compact_log_with_prepared_snapshot_file(prepared);
+    assert!(
+        matches!(result, Err(RaftRuntimeError::LogCompact(_))),
+        "{result:?}"
+    );
+    assert!(runtime.snapshot_store().current_snapshot().is_some());
+    drop(runtime);
+    fs::remove_dir(blocked).unwrap();
+
+    let reopened = open_wal_node(&directory);
+    assert_eq!(reopened.snapshot_index(), LogIndex(2));
+    assert_eq!(reopened.commit_index(), LogIndex(3));
+    assert_eq!(reopened.log_store().replay_entries()[0].index, LogIndex(3));
+}
+
+#[test]
+fn staged_snapshot_rejects_stale_completion_with_shared_wal() {
+    let directory = TestDirectory::new("staged-snapshot-wal-stale");
+    let mut runtime = open_wal_node(&directory);
+    let prepared = prepare_wal_snapshot(&mut runtime);
+    runtime
+        .compact_log_with_snapshot(raft_snapshot_for_writer(3, 1, 1, 1, b"newer"))
+        .unwrap();
+    assert!(runtime
+        .compact_log_with_prepared_snapshot_file(prepared)
+        .unwrap()
+        .is_none());
+    drop(runtime);
+    let reopened = open_wal_node(&directory);
+    assert_eq!(reopened.snapshot_index(), LogIndex(3));
+    assert_eq!(reopened.commit_index(), LogIndex(3));
 }
