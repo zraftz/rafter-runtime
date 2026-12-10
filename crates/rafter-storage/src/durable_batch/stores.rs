@@ -1,8 +1,8 @@
 //! Exclusive replica ownership for the opt-in shared log/hard-state WAL.
 use super::{codec, open, reclamation, WalRaftHardStateStore, WalRaftLogSegment};
 use crate::{
-    file_node_stores::ownership_error, file_store_ownership::acquire_file_store_ownership,
-    FileRaftSnapshotStore, RaftSnapshotStore,
+    file_node_stores::acquire_compatible_file_store_ownership, FileRaftSnapshotStore,
+    OpenFileRaftNodeStoresError, RaftSnapshotStore,
 };
 use std::{
     io,
@@ -73,8 +73,13 @@ impl WalRaftNodeStores {
         options: WalRaftNodeStoresOptions,
     ) -> io::Result<Self> {
         let directory = directory.as_ref();
-        let ownership = acquire_file_store_ownership(directory)
-            .map_err(|e| io::Error::other(ownership_error(e)))?;
+        let ownership = acquire_compatible_file_store_ownership(directory).map_err(|error| {
+            let kind = match &error {
+                OpenFileRaftNodeStoresError::Io { source, .. } => source.as_io_error().kind(),
+                _ => io::ErrorKind::Other,
+            };
+            io::Error::new(kind, error)
+        })?;
         if directory.join("log").exists() {
             return Err(codec::invalid(
                 "legacy log exists; WAL conversion is not implicit",

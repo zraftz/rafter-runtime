@@ -100,13 +100,26 @@ pub enum RaftLogReplayError {
         /// Entry bytes remaining in the file.
         remaining: usize,
     },
-    /// A complete frame contained an invalid entry envelope.
+    /// A frame contained an invalid or unsupported entry envelope.
     CorruptEntry {
         /// Byte offset at which the frame began.
         offset: usize,
         /// Exact entry decoding failure.
         source: DecodeRaftLogEntryError,
     },
+}
+
+impl RaftLogReplayError {
+    pub(in crate::raft_log_segment) fn is_incompatible(&self) -> bool {
+        matches!(
+            self,
+            Self::CorruptEntry {
+                source: DecodeRaftLogEntryError::UnsupportedVersion(_)
+                    | DecodeRaftLogEntryError::UnknownEntryKind(_),
+                ..
+            }
+        )
+    }
 }
 
 impl fmt::Display for RaftLogReplayError {
