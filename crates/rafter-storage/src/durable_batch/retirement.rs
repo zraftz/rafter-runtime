@@ -6,6 +6,8 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use crate::telemetry::{measure, Stage};
+
 pub(super) struct EntryDropper<T: Send + 'static> {
     worker: Option<Worker<T>>,
 }
@@ -22,17 +24,19 @@ impl<T: Send + 'static> EntryDropper<T> {
         let Some(worker) = self.worker.as_mut() else {
             match Worker::spawn(entries) {
                 Ok(worker) => self.worker = Some(worker),
-                Err(entries) => drop(entries),
+                Err(entries) => drop_on_owner(entries),
             }
             return;
         };
         let Some(sender) = worker.sender.as_ref() else {
-            drop(entries);
+            drop_on_owner(entries);
             return;
         };
         match sender.try_send(entries) {
             Ok(()) => {}
-            Err(TrySendError::Full(entries) | TrySendError::Disconnected(entries)) => drop(entries),
+            Err(TrySendError::Full(entries) | TrySendError::Disconnected(entries)) => {
+                drop_on_owner(entries);
+            }
         }
     }
 
@@ -49,6 +53,10 @@ impl<T: Send + 'static> fmt::Debug for EntryDropper<T> {
             .field("worker_started", &self.worker.is_some())
             .finish()
     }
+}
+
+fn drop_on_owner<T>(entries: Vec<T>) {
+    measure(Stage::WalEntryRetirementFallback, || drop(entries));
 }
 
 struct Worker<T: Send + 'static> {

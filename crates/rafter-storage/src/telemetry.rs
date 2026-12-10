@@ -59,9 +59,11 @@ pub enum Stage {
     SnapshotKernelPrepare,
     /// Kernel installation of an already-durable local snapshot boundary.
     SnapshotKernelCommit,
+    /// Destruction of WAL entries on the owner when the drop worker cannot take them.
+    WalEntryRetirementFallback,
 }
 
-const NAMES: [&str; 23] = [
+const NAMES: [&str; 24] = [
     "kernel",
     "log_encode",
     "log_write",
@@ -85,6 +87,7 @@ const NAMES: [&str; 23] = [
     "snapshot_prune",
     "snapshot_kernel_prepare",
     "snapshot_kernel_commit",
+    "wal_entry_retirement_fallback",
 ];
 
 /// Cumulative timings on the owning thread; no percentile subtraction is valid.
@@ -103,7 +106,7 @@ pub struct Metric {
 #[derive(Default)]
 struct State {
     enabled: bool,
-    metrics: [Metric; 23],
+    metrics: [Metric; NAMES.len()],
 }
 std::thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
