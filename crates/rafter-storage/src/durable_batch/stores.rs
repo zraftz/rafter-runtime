@@ -16,6 +16,7 @@ use std::{
 #[non_exhaustive]
 pub struct WalRaftNodeStoresOptions {
     reclamation_threshold_bytes: Option<NonZeroU64>,
+    retirement_budget_bytes: Option<NonZeroU64>,
 }
 
 impl WalRaftNodeStoresOptions {
@@ -24,6 +25,7 @@ impl WalRaftNodeStoresOptions {
     pub const fn new() -> Self {
         Self {
             reclamation_threshold_bytes: None,
+            retirement_budget_bytes: None,
         }
     }
 
@@ -36,6 +38,21 @@ impl WalRaftNodeStoresOptions {
     #[must_use]
     pub const fn with_reclamation_threshold_bytes(mut self, threshold: NonZeroU64) -> Self {
         self.reclamation_threshold_bytes = Some(threshold);
+        self
+    }
+
+    /// Retires only the previous generation after durable manifest publication.
+    ///
+    /// At most one previous generation waits for deletion. Another physical
+    /// rotation waits for that slot; logical compaction still publishes.
+    /// The budget bounds each generation's checkpoint and segment together.
+    /// Appends fail before writing if the active generation exhausts that
+    /// budget while waiting for a compaction or retirement opportunity.
+    /// Allow headroom for the live suffix, intervening appends, and up to two
+    /// generations in the directory. The default policy deletes synchronously.
+    #[must_use]
+    pub const fn with_background_retirement(mut self, budget: NonZeroU64) -> Self {
+        self.retirement_budget_bytes = Some(budget);
         self
     }
 }
@@ -72,6 +89,17 @@ impl WalRaftNodeStores {
         directory: impl AsRef<Path>,
         options: WalRaftNodeStoresOptions,
     ) -> io::Result<Self> {
+        if let (Some(threshold), Some(budget)) = (
+            options.reclamation_threshold_bytes,
+            options.retirement_budget_bytes,
+        ) {
+            if threshold >= budget {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "WAL retirement budget must exceed the reclamation threshold",
+                ));
+            }
+        }
         let directory = directory.as_ref();
         let ownership = acquire_file_store_ownership(directory)
             .map_err(|e| io::Error::other(ownership_error(e)))?;
@@ -98,6 +126,7 @@ impl WalRaftNodeStores {
             ownership.clone(),
             current_snapshot.as_ref(),
             options.reclamation_threshold_bytes,
+            options.retirement_budget_bytes,
         )?));
         snapshots.attach_ownership(ownership);
         Ok(Self {

@@ -361,3 +361,105 @@ fn managed_path(dir: &Directory, prefix: &str) -> PathBuf {
         .unwrap()
         .path()
 }
+
+#[test]
+fn background_retirement_preserves_the_selected_generation_and_reopens() {
+    let dir = Directory::new();
+    let policy = WalRaftNodeStoresOptions::new()
+        .with_background_retirement(NonZeroU64::new(1 << 20).unwrap());
+    let (h, mut l, mut snapshots) = WalRaftNodeStores::open_with_options(&dir.0, policy)
+        .unwrap()
+        .into_parts();
+    publish(&h, &mut l, &[entry(1, b"one"), entry(2, b"two")], 2, None).unwrap();
+    snapshots.write_snapshot(snapshot(1)).unwrap();
+    l.compact_prefix_through(LogIndex(1)).unwrap();
+    publish(&h, &mut l, &[entry(3, b"three")], 3, None).unwrap();
+    wait_for_retirement(|| l.retirement_status().unwrap().completed == 1);
+    assert!(!dir.0.join("hard-state").exists());
+
+    snapshots.write_snapshot(snapshot(2)).unwrap();
+    l.compact_prefix_through(LogIndex(2)).unwrap();
+    publish(&h, &mut l, &[entry(4, b"four")], 4, None).unwrap();
+    wait_for_retirement(|| l.retirement_status().unwrap().completed == 2);
+    assert_eq!(managed_generation_files(&dir), 3);
+    drop((h, l, snapshots));
+
+    let (h, l, _snapshots) = dir.open();
+    assert_eq!(h.current(), hard(4));
+    assert_eq!(l.compacted_through(), LogIndex(2));
+    assert_eq!(
+        l.replay_entries(),
+        vec![entry(3, b"three"), entry(4, b"four")]
+    );
+}
+
+#[test]
+fn failed_background_retirement_retries_only_its_owned_paths() {
+    use crate::durable_batch::reclamation::{
+        checkpoint_path, segment_path, Authority, FileRetirement,
+    };
+    use crate::file_store_ownership::acquire_file_store_ownership;
+
+    let dir = Directory::new();
+    let old_segment = segment_path(&dir.0, 1);
+    let obstructed = checkpoint_path(&dir.0, 1);
+    let future_segment = segment_path(&dir.0, 2);
+    let manifest_temp = dir.0.join(".raft-wal-current-another-publication.tmp");
+    fs::create_dir(&obstructed).unwrap();
+    fs::write(&old_segment, b"retired").unwrap();
+    let retirement = FileRetirement::start(
+        NonZeroU64::new(1 << 20).unwrap(),
+        acquire_file_store_ownership(&dir.0).unwrap(),
+    )
+    .unwrap();
+    retirement.retire(
+        fs::File::open(&old_segment).unwrap(),
+        old_segment.clone(),
+        Authority::Generation(1),
+        7,
+    );
+    wait_for_retirement(|| retirement.status().failures > 0);
+    assert_eq!(retirement.status().pending_bytes, 7);
+    assert!(acquire_file_store_ownership(&dir.0).is_err());
+    fs::write(&future_segment, b"future").unwrap();
+    fs::write(&manifest_temp, b"future manifest").unwrap();
+    fs::remove_dir(&obstructed).unwrap();
+    wait_for_retirement(|| retirement.status().completed == 1);
+    assert_eq!(retirement.status().pending_bytes, 0);
+    assert!(!old_segment.exists());
+    assert!(future_segment.exists() && manifest_temp.exists());
+    drop(retirement);
+    assert!(acquire_file_store_ownership(&dir.0).is_ok());
+}
+
+#[test]
+fn background_budget_rejects_oversized_append_before_writing_it() {
+    let dir = Directory::new();
+    let options =
+        WalRaftNodeStoresOptions::new().with_background_retirement(NonZeroU64::new(4096).unwrap());
+    let (h, mut l, _snapshots) = WalRaftNodeStores::open_with_options(&dir.0, options)
+        .unwrap()
+        .into_parts();
+    let before = fs::metadata(dir.0.join("hard-state")).unwrap().len();
+    assert!(matches!(
+        publish(&h, &mut l, &[entry(1, &[7; 4096])], 1, None),
+        Err(RaftPersistenceBatchError::InvalidBatch(_)),
+    ));
+    assert_eq!(
+        fs::metadata(dir.0.join("hard-state")).unwrap().len(),
+        before
+    );
+    publish(&h, &mut l, &[entry(1, b"small")], 1, None).unwrap();
+    assert_eq!(h.current(), hard(1));
+}
+
+fn wait_for_retirement(done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "retirement did not settle"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

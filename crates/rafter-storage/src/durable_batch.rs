@@ -16,6 +16,7 @@ pub use contract::{DurableReceipt, PersistenceDomain, RaftPersistenceBatch};
 pub use error::RaftPersistenceBatchError;
 
 pub use handles::{WalRaftHardStateStore, WalRaftLogSegment};
+pub use reclamation::WalRetirementStatus;
 pub use stores::{WalRaftNodeStores, WalRaftNodeStoresOptions};
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ use super::{
     codec::{self, Record},
     state::Shared,
     DurableReceipt, PersistenceDomain, RaftPersistenceBatch, RaftPersistenceBatchError as Error,
+    WalRetirementStatus,
 };
 use crate::{
     BorrowedPersistedRaftLogEntry, PersistedRaftLogEntry, RaftHardState, RaftHardStateStore,
@@ -71,6 +72,17 @@ impl WalRaftLogSegment {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .syncs
+    }
+
+    /// Returns physical cleanup status when background retirement is configured.
+    #[must_use]
+    pub fn retirement_status(&self) -> Option<WalRetirementStatus> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .file_retirement
+            .as_ref()
+            .map(super::reclamation::FileRetirement::status)
     }
 }
 impl WalRaftLogSegment {

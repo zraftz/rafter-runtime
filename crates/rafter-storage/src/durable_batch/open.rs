@@ -19,6 +19,7 @@ pub(super) fn open(
     ownership: SharedFileStoreOwnership,
     current_snapshot: Option<&RaftSnapshot>,
     reclamation_threshold_bytes: Option<NonZeroU64>,
+    retirement_budget_bytes: Option<NonZeroU64>,
 ) -> io::Result<State> {
     let directory = path
         .parent()
@@ -46,7 +47,10 @@ pub(super) fn open(
             syncs: 0,
             batch_encode_buffer: Vec::new(),
             reclamation_threshold_bytes,
-            _ownership: ownership,
+            file_retirement: None,
+            segment_bytes: 0,
+            checkpoint_bytes: 0,
+            ownership,
             #[cfg(test)]
             fail_after_write: false,
             #[cfg(test)]
@@ -68,7 +72,10 @@ pub(super) fn open(
             syncs: 0,
             batch_encode_buffer: Vec::new(),
             reclamation_threshold_bytes,
-            _ownership: ownership,
+            file_retirement: None,
+            segment_bytes: 0,
+            checkpoint_bytes: 0,
+            ownership,
             #[cfg(test)]
             fail_after_write: false,
             #[cfg(test)]
@@ -83,7 +90,23 @@ pub(super) fn open(
     reclamation::validate_compacted_snapshot(state.compacted, current_snapshot)?;
     File::open(directory)?.sync_all()?;
     reclamation::cleanup(directory, &state.authority, false).map_err(|failure| failure.source)?;
-    state.file.seek(SeekFrom::End(0))?;
+    state.segment_bytes = state.file.seek(SeekFrom::End(0))?;
+    if let Some(budget) = retirement_budget_bytes {
+        if let Authority::Generation(generation) = state.authority {
+            state.checkpoint_bytes =
+                std::fs::metadata(reclamation::checkpoint_path(directory, generation))?.len();
+        }
+        if state.generation_bytes() >= budget.get() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "existing WAL generation exceeds the configured retirement budget",
+            ));
+        }
+        state.file_retirement = Some(reclamation::FileRetirement::start(
+            budget,
+            state.ownership.clone(),
+        )?);
+    }
     Ok(state)
 }
 

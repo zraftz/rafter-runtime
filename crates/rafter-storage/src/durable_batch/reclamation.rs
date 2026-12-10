@@ -14,11 +14,15 @@ use std::{
 
 mod cleanup;
 mod format;
+mod retire;
 
 pub(super) use cleanup::cleanup;
 pub(super) use format::{
-    manifest_path, open_segment, read_checkpoint, read_manifest, segment_path, SEGMENT_HEADER,
+    checkpoint_path, manifest_path, open_segment, read_checkpoint, read_manifest, segment_path,
+    SEGMENT_HEADER,
 };
+pub(super) use retire::FileRetirement;
+pub use retire::WalRetirementStatus;
 const MAX_RECORD_BODY: usize = codec::MAX_BODY;
 
 fn invalid(message: impl Into<String>) -> io::Error {

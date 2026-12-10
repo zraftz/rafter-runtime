@@ -1,7 +1,7 @@
 //! One coordinator owns the durable file, acknowledged views, and poison state.
 use super::{
     codec::{self, Record},
-    reclamation::{self, Authority},
+    reclamation::{self, Authority, FileRetirement},
     retirement::EntryDropper,
     DurableReceipt, PersistenceDomain, RaftPersistenceBatchError as Error,
 };
@@ -61,7 +61,10 @@ pub(super) struct State {
     pub syncs: u64,
     pub batch_encode_buffer: Vec<u8>,
     pub reclamation_threshold_bytes: Option<NonZeroU64>,
-    pub _ownership: SharedFileStoreOwnership,
+    pub file_retirement: Option<FileRetirement>,
+    pub segment_bytes: u64,
+    pub checkpoint_bytes: u64,
+    pub ownership: SharedFileStoreOwnership,
     #[cfg(test)]
     pub fail_after_write: bool,
     #[cfg(test)]
@@ -83,7 +86,17 @@ impl State {
             compacted_through: self.compacted,
         }
     }
+    pub(super) fn generation_bytes(&self) -> u64 {
+        self.segment_bytes.saturating_add(self.checkpoint_bytes)
+    }
     pub(super) fn reclamation_due(&self) -> io::Result<bool> {
+        if self
+            .file_retirement
+            .as_ref()
+            .is_some_and(FileRetirement::busy)
+        {
+            return Ok(false);
+        }
         match self.reclamation_threshold_bytes {
             None => Ok(true),
             Some(threshold) => Ok(self.file.metadata()?.len() >= threshold.get()),
@@ -192,6 +205,22 @@ impl State {
                 source: source.into(),
             });
         }
+        let bytes = self.batch_encode_buffer.len() as u64;
+        if let Some(retirement) = &self.file_retirement {
+            // Normal appends leave room for the logical compaction marker.
+            let reserve = if record.compact.is_some() { 0 } else { 128 };
+            if self
+                .generation_bytes()
+                .saturating_add(bytes)
+                .saturating_add(reserve)
+                > retirement.limit()
+            {
+                codec::clear_encode_buffer(&mut self.batch_encode_buffer);
+                return Err(Error::InvalidBatch(
+                    "WAL generation would exhaust its retirement budget",
+                ));
+            }
+        }
         self.poisoned = true;
         let write_result = measure(Stage::BatchWrite, || {
             self.file.write_all(&self.batch_encode_buffer)
@@ -213,6 +242,7 @@ impl State {
             source: source.into(),
         })?;
         self.syncs += 1;
+        self.segment_bytes = self.segment_bytes.saturating_add(bytes);
         self.apply(record);
         self.poisoned = false;
         Ok(self.receipt())
@@ -274,6 +304,33 @@ impl State {
         let prepared = measure(Stage::WalCheckpointPrepare, || {
             reclamation::prepare(self, snapshot)
         })?;
+        let mut new_sizes = None;
+        if let Some(retirement) = &self.file_retirement {
+            let generation_sizes = || -> io::Result<(u64, u64)> {
+                let directory = prepared
+                    .segment_path
+                    .parent()
+                    .ok_or_else(|| codec::invalid("prepared WAL segment has no parent"))?;
+                let checkpoint =
+                    reclamation::checkpoint_path(directory, prepared.manifest.generation);
+                Ok((
+                    prepared.segment.metadata()?.len(),
+                    std::fs::metadata(checkpoint)?.len(),
+                ))
+            };
+            let (segment, checkpoint) =
+                generation_sizes().map_err(|source| reclamation::Failure {
+                    operation: "measure prepared WAL generation",
+                    source,
+                })?;
+            if segment.saturating_add(checkpoint).saturating_add(128) > retirement.limit() {
+                return Err(reclamation::Failure {
+                    operation: "reserve budget for the prepared WAL generation",
+                    source: io::Error::other("retained WAL suffix exceeds the retirement budget"),
+                });
+            }
+            new_sizes = Some((segment, checkpoint));
+        }
         measure(Stage::WalManifestPublish, || {
             reclamation::publish_manifest(&self.path, &prepared.manifest)
         })?;
@@ -281,10 +338,22 @@ impl State {
         // additional successful data-sync calls beyond the compaction record.
         self.syncs += 3;
 
+        let old_bytes = self.generation_bytes();
         let old_file = std::mem::replace(&mut self.file, prepared.segment);
+        let old_path = std::mem::replace(&mut self.path, prepared.segment_path);
+        let old_authority = std::mem::replace(
+            &mut self.authority,
+            Authority::Generation(prepared.manifest.generation),
+        );
+        if let (Some(retirement), Some((segment, checkpoint))) = (&self.file_retirement, new_sizes)
+        {
+            self.segment_bytes = segment;
+            self.checkpoint_bytes = checkpoint;
+            retirement.retire(old_file, old_path, old_authority, old_bytes);
+            self.poisoned = false;
+            return Ok(());
+        }
         drop(old_file);
-        self.path = prepared.segment_path;
-        self.authority = Authority::Generation(prepared.manifest.generation);
 
         let directory = self.path.parent().ok_or_else(|| reclamation::Failure {
             operation: "resolve WAL cleanup directory",
