@@ -59,75 +59,19 @@ impl<H: RaftHardStateStore, L: RaftLogSegment, S: RaftSnapshotStore> DurableRaft
     ) -> Result<Self, RaftRuntimeError> {
         let hard_state = hard_state_store.current();
 
-        // Finish an installation interrupted between its final staged chunk
-        // and its promotion: a COMPLETE durable staging cannot be resumed
-        // (the kernel rejects complete transfers as not-installed), so left
-        // in place it would fail every reopen. Use the live installation
-        // operation: it removes a conflicting boundary and suffix before
-        // promotion can discard the staging that makes this recoverable.
-        // The staged content was validated chunk by chunk, and no installed
-        // acknowledgement escaped before the crash. A complete
-        // staging at or below the current snapshot boundary is instead the
-        // leftover of a crash between promotion and the staging clear; it is
-        // stale, and the kernel's resume path below reports it as such so
-        // the existing branch clears it.
-        if let Some(transfer) = snapshot_store.current_pending_snapshot_transfer() {
-            let staged_boundary = transfer.metadata.last_included_index;
-            let current_boundary = snapshot_store
-                .current_snapshot()
-                .map_or(LogIndex::ZERO, |snapshot| {
-                    snapshot.metadata.last_included_index
-                });
-            if transfer.is_complete() && staged_boundary > current_boundary {
-                let descriptor = RaftSnapshot::new(
-                    transfer.metadata.clone(),
-                    transfer.total_payload_len,
-                    transfer.application_payload_crc32,
-                );
-                crate::snapshot_install::install_staged_snapshot(
-                    &mut log_segment,
-                    &mut snapshot_store,
-                    &descriptor,
-                    hard_state.commit_index,
-                )?;
-            }
-        }
+        promote_complete_staging(
+            &mut log_segment,
+            &mut snapshot_store,
+            hard_state.commit_index,
+        )?;
 
-        // The kernel bootstraps from the snapshot descriptor alone; the
-        // payload bytes stay in the snapshot store and are streamed on
-        // demand. Read after the promotion above so a just-finished
-        // installation bootstraps as the current snapshot.
+        // Read after promotion, so bootstrap sees the newly installed snapshot.
+        // Only the descriptor moves into the kernel, not the payload.
         let snapshot = snapshot_store.current_snapshot();
         let snapshot_index = snapshot.as_ref().map_or(LogIndex::ZERO, |snapshot| {
             snapshot.metadata.last_included_index
         });
-
-        // Installation removes a conflicting boundary and suffix while the
-        // complete staging is still durable, then promotes before compacting.
-        // A promoted snapshot can therefore coexist with either a matching
-        // retained full log or a tail below its boundary. Validate the former
-        // at bootstrap and repair the latter below. A log compacted *past*
-        // the snapshot is unrepairable acknowledged-data loss: fail loudly.
-        let compacted_through = log_segment.compacted_through();
-        if compacted_through > snapshot_index {
-            return Err(RaftRuntimeError::CompactionAheadOfSnapshot {
-                compacted_through,
-                snapshot_index,
-            });
-        }
-
-        // Within the supported direction, one shape is NOT equivalent to the
-        // retained-full-log mode: the segment's tail sits strictly below the
-        // snapshot boundary, so its next appendable index disagrees with the
-        // kernel's first appendable index (boundary + 1) and a later append
-        // would mislabel entries. That shape is a crash after the snapshot
-        // promote but before `compact_prefix_through(boundary)`; complete the
-        // interrupted compaction, which restores next_index() == boundary + 1.
-        if compacted_through < snapshot_index && log_segment.next_index() <= snapshot_index {
-            log_segment
-                .compact_prefix_through(snapshot_index)
-                .map_err(RaftRuntimeError::LogCompact)?;
-        }
+        repair_interrupted_compaction(&mut log_segment, snapshot_index)?;
 
         let log = log_segment
             .replay_entries()
@@ -149,17 +93,7 @@ impl<H: RaftHardStateStore, L: RaftLogSegment, S: RaftSnapshotStore> DurableRaft
         )
         .map_err(RaftRuntimeError::Bootstrap)?;
 
-        if let Some(transfer) = snapshot_store.current_pending_snapshot_transfer() {
-            match node.resume_pending_snapshot_transfer(transfer) {
-                Ok(()) => {}
-                Err(PendingSnapshotTransferResumeError::StaleSnapshot { .. }) => {
-                    snapshot_store
-                        .clear_pending_snapshot_transfer()
-                        .map_err(RaftRuntimeError::SnapshotWrite)?;
-                }
-                Err(error) => return Err(RaftRuntimeError::PendingSnapshotTransferResume(error)),
-            }
-        }
+        resume_pending_transfer(&mut node, &mut snapshot_store)?;
 
         Ok(Self {
             persisted_tail: Some(crate::log_repair::PersistedTail::of_node(&node)),
@@ -169,6 +103,81 @@ impl<H: RaftHardStateStore, L: RaftLogSegment, S: RaftSnapshotStore> DurableRaft
             snapshot_store,
             fatal_error: None,
         })
+    }
+}
+
+fn promote_complete_staging<L: RaftLogSegment, S: RaftSnapshotStore>(
+    log_segment: &mut L,
+    snapshot_store: &mut S,
+    commit_index: LogIndex,
+) -> Result<(), RaftRuntimeError> {
+    let Some(transfer) = snapshot_store.current_pending_snapshot_transfer() else {
+        return Ok(());
+    };
+    let staged_boundary = transfer.metadata.last_included_index;
+    let current_boundary = snapshot_store
+        .current_snapshot()
+        .map_or(LogIndex::ZERO, |snapshot| {
+            snapshot.metadata.last_included_index
+        });
+
+    // Partial staging is resumable; a completed copy at or below the current
+    // snapshot is stale. Leave both to resume_pending_transfer.
+    if !transfer.is_complete() || staged_boundary <= current_boundary {
+        return Ok(());
+    }
+
+    // Finish the interrupted install, removing any conflicting log suffix
+    // before promotion can discard the staging needed for recovery.
+    let descriptor = RaftSnapshot::new(
+        transfer.metadata.clone(),
+        transfer.total_payload_len,
+        transfer.application_payload_crc32,
+    );
+    crate::snapshot_install::install_staged_snapshot(
+        log_segment,
+        snapshot_store,
+        &descriptor,
+        commit_index,
+    )
+}
+
+fn repair_interrupted_compaction(
+    log_segment: &mut impl RaftLogSegment,
+    snapshot_index: LogIndex,
+) -> Result<(), RaftRuntimeError> {
+    let compacted_through = log_segment.compacted_through();
+    if compacted_through > snapshot_index {
+        return Err(RaftRuntimeError::CompactionAheadOfSnapshot {
+            compacted_through,
+            snapshot_index,
+        });
+    }
+
+    // A crash can leave a promoted snapshot beyond the log's tail. Complete
+    // compaction so the next append starts immediately after the boundary.
+    // A retained log reaching the boundary is validated during bootstrap.
+    if compacted_through < snapshot_index && log_segment.next_index() <= snapshot_index {
+        log_segment
+            .compact_prefix_through(snapshot_index)
+            .map_err(RaftRuntimeError::LogCompact)?;
+    }
+    Ok(())
+}
+
+fn resume_pending_transfer(
+    node: &mut RaftNode,
+    snapshot_store: &mut impl RaftSnapshotStore,
+) -> Result<(), RaftRuntimeError> {
+    let Some(transfer) = snapshot_store.current_pending_snapshot_transfer() else {
+        return Ok(());
+    };
+    match node.resume_pending_snapshot_transfer(transfer) {
+        Ok(()) => Ok(()),
+        Err(PendingSnapshotTransferResumeError::StaleSnapshot { .. }) => snapshot_store
+            .clear_pending_snapshot_transfer()
+            .map_err(RaftRuntimeError::SnapshotWrite),
+        Err(error) => Err(RaftRuntimeError::PendingSnapshotTransferResume(error)),
     }
 }
 
