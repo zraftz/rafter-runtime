@@ -90,6 +90,35 @@ fn file_raft_node_stores_requires_existing_directory() {
 }
 
 #[test]
+fn file_raft_node_stores_rejects_a_file_in_both_open_modes() {
+    let path = test_directory("path-is-file");
+    fs::write(&path, b"not a replica directory").expect("test file creates");
+
+    let strict = FileRaftNodeStores::open(&path).expect_err("strict open rejects the file");
+    let repair = FileRaftNodeStores::open_repairing_uncommitted_log_tail(&path)
+        .expect_err("repair open rejects the file");
+
+    assert_eq!(strict, repair);
+    match strict {
+        OpenFileRaftNodeStoresError::Io {
+            operation,
+            path: actual_path,
+            source,
+        } => {
+            assert_eq!(operation, "open raft node store directory");
+            assert_eq!(actual_path, path);
+            assert_eq!(source.as_io_error().kind(), io::ErrorKind::InvalidInput);
+        }
+        other => panic!("expected a directory error, got {other:?}"),
+    }
+    assert_eq!(
+        fs::read(&path).expect("file is untouched"),
+        b"not a replica directory"
+    );
+    fs::remove_file(path).expect("test file removes");
+}
+
+#[test]
 fn file_raft_node_stores_repair_uses_hard_state_commit_floor() {
     let directory = test_directory("repair-uses-commit");
     fs::create_dir_all(&directory).expect("replica directory creates");

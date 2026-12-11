@@ -42,12 +42,6 @@ pub(crate) use compatibility::acquire_compatible_file_store_ownership;
 /// that ownership and make the higher requirement durable before publishing
 /// incompatible files.
 ///
-///
-/// The example is `no_run` because opening the bundle takes that ownership lock
-/// on a real replica directory and replays whatever bytes it finds there; a
-/// documentation example has no such directory, and this crate carries no
-/// temporary-directory dependency to give it one.
-///
 /// ```no_run
 /// use rafter_storage::{FileRaftNodeStores, RaftHardStateStore, RaftLogSegment};
 ///
@@ -55,7 +49,6 @@ pub(crate) use compatibility::acquire_compatible_file_store_ownership;
 ///     .expect("replica directory opens");
 /// let (hard_state_store, log_segment, snapshot_store) = stores.into_parts();
 ///
-/// // What survived the last process: the promises, and where replay resumes.
 /// let durable = hard_state_store.current();
 /// assert!(log_segment.next_index() > log_segment.compacted_through());
 /// println!(
@@ -65,8 +58,6 @@ pub(crate) use compatibility::acquire_compatible_file_store_ownership;
 ///     log_segment.next_index().0,
 /// );
 ///
-/// // These three are the whole durable truth of a replica. `rafter-runtime`
-/// // recovers a node from them; nothing here interprets them as Raft state.
 /// drop(snapshot_store);
 /// ```
 #[derive(Debug)]
@@ -157,15 +148,7 @@ impl FileRaftNodeStores {
         log_open_mode: LogOpenMode,
     ) -> Result<Self, OpenFileRaftNodeStoresError> {
         let directory = directory.as_ref().to_path_buf();
-        let metadata = fs::metadata(&directory)
-            .map_err(|error| io_error("open raft node store directory", &directory, error))?;
-        if !metadata.is_dir() {
-            return Err(OpenFileRaftNodeStoresError::Io {
-                operation: "open raft node store directory",
-                path: directory,
-                source: io::Error::new(io::ErrorKind::InvalidInput, "not a directory").into(),
-            });
-        }
+        validate_store_directory(&directory)?;
 
         let ownership = acquire_compatible_file_store_ownership(&directory)?;
         let mut sync_batch = ParentDirectorySyncBatch::new();
@@ -179,9 +162,7 @@ impl FileRaftNodeStores {
             LogOpenMode::Strict => None,
             LogOpenMode::RepairUncommittedTail => {
                 // Tail repair interprets hard state as a durable commit floor.
-                sync_batch
-                    .flush()
-                    .map_err(|error| sync_error(&directory, error))?;
+                flush_store_directory(&mut sync_batch, &directory)?;
                 Some(hard_state.current().commit_index)
             }
         };
@@ -199,9 +180,7 @@ impl FileRaftNodeStores {
             .finish_with_parent_sync_batch(&mut sync_batch)
             .map_err(OpenFileRaftNodeStoresError::Log)?;
 
-        sync_batch
-            .flush()
-            .map_err(|error| sync_error(&directory, error))?;
+        flush_store_directory(&mut sync_batch, &directory)?;
 
         hard_state.attach_ownership(Arc::clone(&ownership));
         log_segment.attach_ownership(Arc::clone(&ownership));
@@ -250,8 +229,27 @@ pub(crate) fn io_error(
     }
 }
 
-fn sync_error(directory: &Path, error: io::Error) -> OpenFileRaftNodeStoresError {
-    io_error("sync raft node store directory", directory, error)
+fn validate_store_directory(directory: &Path) -> Result<(), OpenFileRaftNodeStoresError> {
+    const OPERATION: &str = "open raft node store directory";
+    let metadata =
+        fs::metadata(directory).map_err(|error| io_error(OPERATION, directory, error))?;
+    if !metadata.is_dir() {
+        return Err(io_error(
+            OPERATION,
+            directory,
+            io::Error::new(io::ErrorKind::InvalidInput, "not a directory"),
+        ));
+    }
+    Ok(())
+}
+
+fn flush_store_directory(
+    sync_batch: &mut ParentDirectorySyncBatch,
+    directory: &Path,
+) -> Result<(), OpenFileRaftNodeStoresError> {
+    sync_batch
+        .flush()
+        .map_err(|error| io_error("sync raft node store directory", directory, error))
 }
 
 impl fmt::Display for OpenFileRaftNodeStoresError {
